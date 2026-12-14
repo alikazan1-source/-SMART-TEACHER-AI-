@@ -1,0 +1,1773 @@
+{
+  "entities": {
+    "AdminRecord": {
+      "title": "AdminRecord",
+      "description": "Authorized platform administrator record mapped by Firebase Auth UID.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "email": {
+          "type": "string",
+          "format": "email",
+          "maxLength": 200
+        },
+        "displayName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "grantedByUid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["uid", "email", "displayName", "grantedByUid", "createdAt"]
+    },
+    "TeacherDirectoryEntry": {
+      "title": "TeacherDirectoryEntry",
+      "description": "Admin-managed official teacher file record mapping name, email, and institutional teacher file number.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "fullName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "email": {
+          "type": "string",
+          "format": "email",
+          "maxLength": 200
+        },
+        "emailLower": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 200
+        },
+        "fileNumber": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 60
+        },
+        "department": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "schoolName": {
+          "type": "string",
+          "maxLength": 160
+        },
+        "status": {
+          "type": "string",
+          "enum": ["active", "suspended"]
+        },
+        "planTier": {
+          "type": "string",
+          "enum": ["starter", "pro", "institution"]
+        },
+        "linkedUid": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "notes": {
+          "type": "string",
+          "maxLength": 400
+        },
+        "createdByUid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "id",
+        "fullName",
+        "email",
+        "emailLower",
+        "fileNumber",
+        "status",
+        "planTier",
+        "createdByUid",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "PlatformSettings": {
+      "title": "PlatformSettings",
+      "description": "Global platform configuration and access policies controlled exclusively by platform administrators.",
+      "type": "object",
+      "properties": {
+        "platformName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "restrictLoginToRegisteredTeachers": {
+          "type": "boolean"
+        },
+        "allowPublicSharing": {
+          "type": "boolean"
+        },
+        "defaultDurationMinutes": {
+          "type": "number"
+        },
+        "maxSlidesLimit": {
+          "type": "number"
+        },
+        "maintenanceNotice": {
+          "type": "string",
+          "maxLength": 400
+        },
+        "updatedByUid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "platformName",
+        "restrictLoginToRegisteredTeachers",
+        "allowPublicSharing",
+        "defaultDurationMinutes",
+        "maxSlidesLimit",
+        "updatedByUid",
+        "updatedAt"
+      ]
+    },
+    "TeacherProfile": {
+      "title": "TeacherProfile",
+      "description": "Private profile, teaching preferences, file number, and usage tracking for an authenticated teacher.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "displayName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "email": {
+          "type": "string",
+          "format": "email",
+          "maxLength": 200
+        },
+        "fileNumber": {
+          "type": "string",
+          "maxLength": 60
+        },
+        "schoolName": {
+          "type": "string",
+          "maxLength": 160
+        },
+        "schoolLogoDataUrl": {
+          "type": "string",
+          "maxLength": 140000
+        },
+        "specialty": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "preferredLanguage": {
+          "type": "string",
+          "enum": ["ar", "en"]
+        },
+        "defaultDuration": {
+          "type": "number"
+        },
+        "role": {
+          "type": "string",
+          "enum": ["teacher", "admin"]
+        },
+        "accountStatus": {
+          "type": "string",
+          "enum": ["active", "suspended"]
+        },
+        "planTier": {
+          "type": "string",
+          "enum": ["starter", "pro", "institution"]
+        },
+        "aiGenerationsCount": {
+          "type": "number"
+        },
+        "appearance": {
+          "type": "object",
+          "description": "Teacher UI theme, color palette, typography, and font scale preferences synced across devices."
+        },
+        "onboardingCompleted": {
+          "type": "boolean",
+          "description": "Whether the teacher has completed the initial guided onboarding tour."
+        },
+        "customPublicUrl": {
+          "type": "string",
+          "maxLength": 240,
+          "description": "Optional custom public origin used when generating colleague invites and student share links."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "uid",
+        "displayName",
+        "email",
+        "preferredLanguage",
+        "defaultDuration",
+        "role",
+        "planTier",
+        "aiGenerationsCount",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "LessonProject": {
+      "title": "LessonProject",
+      "description": "An AI-assisted lesson project belonging strictly to one teacher.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ownerId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200
+        },
+        "subject": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "stage": {
+          "type": "string",
+          "maxLength": 100
+        },
+        "grade": {
+          "type": "string",
+          "maxLength": 100
+        },
+        "semester": {
+          "type": "string",
+          "maxLength": 80
+        },
+        "durationMinutes": {
+          "type": "number"
+        },
+        "studentLevel": {
+          "type": "string",
+          "maxLength": 80
+        },
+        "language": {
+          "type": "string",
+          "enum": ["ar", "en"]
+        },
+        "lessonType": {
+          "type": "string",
+          "maxLength": 100
+        },
+        "requestedSlides": {
+          "type": "number"
+        },
+        "interactivityLevel": {
+          "type": "string",
+          "maxLength": 60
+        },
+        "teachingStyle": {
+          "type": "string",
+          "maxLength": 100
+        },
+        "status": {
+          "type": "string",
+          "enum": ["draft", "analyzing", "ready", "archived"]
+        },
+        "folderId": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "scheduledSession": {
+          "type": "object"
+        },
+        "sourceFile": {
+          "type": "object"
+        },
+        "analysis": {
+          "type": "object"
+        },
+        "lessonPlan": {
+          "type": "object"
+        },
+        "interactiveLesson": {
+          "type": "object"
+        },
+        "presentation": {
+          "type": "object"
+        },
+        "electronicCompetition": {
+          "type": "object"
+        },
+        "educationalGame": {
+          "type": "object"
+        },
+        "educationalReel": {
+          "type": "object"
+        },
+        "questionBank": {
+          "type": "array"
+        },
+        "designConfig": {
+          "type": "object"
+        },
+        "qualityAudit": {
+          "type": "object"
+        },
+        "isShared": {
+          "type": "boolean"
+        },
+        "shareToken": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "collaborationEnabled": {
+          "type": "boolean"
+        },
+        "collabToken": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "collaboratorUids": {
+          "type": "array"
+        },
+        "collaborators": {
+          "type": "object"
+        },
+        "lastEditedBy": {
+          "type": "object"
+        },
+        "revisionCount": {
+          "type": "number"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "id",
+        "ownerId",
+        "title",
+        "subject",
+        "durationMinutes",
+        "language",
+        "requestedSlides",
+        "status",
+        "isShared",
+        "revisionCount",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "ProjectRevision": {
+      "title": "ProjectRevision",
+      "description": "Immutable version snapshot saved before major edits to a lesson project.",
+      "type": "object",
+      "properties": {
+        "projectId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ownerId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "label": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 160
+        },
+        "snapshot": {
+          "type": "object"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["projectId", "ownerId", "label", "snapshot", "createdAt"]
+    },
+    "ProjectAsset": {
+      "title": "ProjectAsset",
+      "description": "Metadata index for private teacher source files and exported deliverables stored in Firebase Storage.",
+      "type": "object",
+      "properties": {
+        "projectId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ownerId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "kind": {
+          "type": "string",
+          "enum": ["source", "pptx", "html"]
+        },
+        "fileName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 180
+        },
+        "mimeType": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 120
+        },
+        "sizeBytes": {
+          "type": "number"
+        },
+        "storagePath": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 360
+        },
+        "downloadUrl": {
+          "type": "string",
+          "maxLength": 1000
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "projectId",
+        "ownerId",
+        "kind",
+        "fileName",
+        "mimeType",
+        "sizeBytes",
+        "storagePath",
+        "createdAt"
+      ]
+    },
+    "SharedProject": {
+      "title": "SharedProject",
+      "description": "Explicitly shared read-only educational package accessible via unguessable share token without exposing teacher PII.",
+      "type": "object",
+      "properties": {
+        "shareToken": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "projectId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ownerId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "teacherDisplayName": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200
+        },
+        "subject": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "grade": {
+          "type": "string",
+          "maxLength": 100
+        },
+        "language": {
+          "type": "string",
+          "enum": ["ar", "en"]
+        },
+        "lessonPlan": {
+          "type": "object"
+        },
+        "interactiveLesson": {
+          "type": "object"
+        },
+        "presentation": {
+          "type": "object"
+        },
+        "electronicCompetition": {
+          "type": "object"
+        },
+        "educationalGame": {
+          "type": "object"
+        },
+        "educationalReel": {
+          "type": "object"
+        },
+        "designConfig": {
+          "type": "object"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "shareToken",
+        "projectId",
+        "ownerId",
+        "title",
+        "subject",
+        "language",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "TeacherCustomReference": {
+      "title": "TeacherCustomReference",
+      "description": "Personal Islamic text, Quranic verse, Hadith, or scholarly quote saved privately by a teacher for quick reuse in lesson plans and slides.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ownerId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "type": {
+          "type": "string",
+          "enum": ["quran", "hadith", "scholar"]
+        },
+        "topic": {
+          "type": "string",
+          "enum": ["aqidah", "worship", "ethics", "family", "knowledge", "ahlulbayt", "society"]
+        },
+        "titleAr": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 160
+        },
+        "titleEn": {
+          "type": "string",
+          "maxLength": 160
+        },
+        "attribution": {
+          "type": "string",
+          "maxLength": 160
+        },
+        "text": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 1500
+        },
+        "source": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200
+        },
+        "tags": {
+          "type": "array"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "id",
+        "ownerId",
+        "type",
+        "topic",
+        "titleAr",
+        "text",
+        "source",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "TeacherFavoriteReference": {
+      "title": "TeacherFavoriteReference",
+      "description": "Bookmark document marking an Islamic reference item as a teacher favorite.",
+      "type": "object",
+      "properties": {
+        "refId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ownerId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["refId", "ownerId", "createdAt"]
+    },
+    "LessonFolder": {
+      "title": "LessonFolder",
+      "description": "Custom teacher-created folder for smart organization of lesson projects in the dashboard.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ownerId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "color": {
+          "type": "string",
+          "enum": ["navy", "gold", "emerald", "indigo", "rose", "teal"]
+        },
+        "description": {
+          "type": "string",
+          "maxLength": 200
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["id", "ownerId", "name", "color", "createdAt", "updatedAt"]
+    },
+    "SharedSubmission": {
+      "title": "SharedSubmission",
+      "description": "Immutable student score submission for a shared interactive game or competition.",
+      "type": "object",
+      "properties": {
+        "shareToken": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "projectId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "studentName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "activityType": {
+          "type": "string",
+          "enum": ["game", "competition"]
+        },
+        "activityTitle": {
+          "type": "string",
+          "maxLength": 160
+        },
+        "score": {
+          "type": "number"
+        },
+        "accuracyPct": {
+          "type": "number"
+        },
+        "totalItems": {
+          "type": "number"
+        },
+        "elapsedSeconds": {
+          "type": "number"
+        },
+        "missedItems": {
+          "type": "array",
+          "description": "Optional bounded list (max 25 items, max 140 chars each) of missed question prompts or concepts used for teacher classroom weak-topic diagnostics."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "shareToken",
+        "projectId",
+        "studentName",
+        "activityType",
+        "score",
+        "accuracyPct",
+        "totalItems",
+        "elapsedSeconds",
+        "createdAt"
+      ]
+    },
+    "ErrorLog": {
+      "title": "ErrorLog",
+      "description": "Immutable, non-PII diagnostic record logged when AI generation, project loading, or runtime operations fail for a teacher.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ownerId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "category": {
+          "type": "string",
+          "enum": [
+            "ai_analysis",
+            "ai_generation",
+            "project_load",
+            "project_save",
+            "auth",
+            "network",
+            "quota",
+            "permission",
+            "export",
+            "runtime"
+          ]
+        },
+        "severity": {
+          "type": "string",
+          "enum": ["warning", "error", "critical"]
+        },
+        "operation": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "code": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "message": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 300
+        },
+        "route": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "retryable": {
+          "type": "boolean"
+        },
+        "projectId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "httpStatus": {
+          "type": "number"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "id",
+        "ownerId",
+        "category",
+        "severity",
+        "operation",
+        "code",
+        "message",
+        "route",
+        "retryable",
+        "createdAt"
+      ]
+    },
+    "ColleagueInvitation": {
+      "title": "ColleagueInvitation",
+      "description": "Private teacher colleague invitation record synced across devices to preserve ambassador badge progress.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ownerId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "channel": {
+          "type": "string",
+          "enum": ["email", "link"]
+        },
+        "recipientEmail": {
+          "type": "string",
+          "maxLength": 200
+        },
+        "recipientName": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "label": {
+          "type": "string",
+          "maxLength": 80
+        },
+        "inviteCode": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "inviteUrl": {
+          "type": "string",
+          "minLength": 8,
+          "maxLength": 400
+        },
+        "note": {
+          "type": "string",
+          "maxLength": 300
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "id",
+        "ownerId",
+        "channel",
+        "inviteCode",
+        "inviteUrl",
+        "createdAt"
+      ]
+    },
+    "CollabInvite": {
+      "title": "CollabInvite",
+      "description": "Private cryptographic invite record enabling verified colleagues with the exact token to join real-time co-editing of a lesson project without exposing teacher PII.",
+      "type": "object",
+      "properties": {
+        "token": {
+          "type": "string",
+          "minLength": 16,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "projectId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ownerId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ownerName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "lessonTitle": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200
+        },
+        "subject": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "active": {
+          "type": "boolean"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "token",
+        "projectId",
+        "ownerId",
+        "ownerName",
+        "lessonTitle",
+        "subject",
+        "active",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "CollabInviteClaim": {
+      "title": "CollabInviteClaim",
+      "description": "Cryptographic proof record written atomically by a verified colleague who possesses the secret collabToken in order to join real-time collaboration.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "projectId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "displayName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["uid", "projectId", "displayName", "createdAt"]
+    },
+    "ProjectPresence": {
+      "title": "ProjectPresence",
+      "description": "Lightweight real-time presence record showing which teacher or collaborator is currently active in a lesson workspace.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "projectId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "displayName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "activeTab": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 40
+        },
+        "isOwner": {
+          "type": "boolean"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["uid", "projectId", "displayName", "activeTab", "isOwner", "updatedAt"]
+    },
+    "TeacherMessage": {
+      "title": "TeacherMessage",
+      "description": "Admin-dispatched private message or platform update notice delivered via email and optional in-app inbox (strictly free of recipient PII).",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "senderUid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "senderName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "category": {
+          "type": "string",
+          "enum": ["app_update", "private_message", "announcement"]
+        },
+        "audienceType": {
+          "type": "string",
+          "enum": ["all", "selected"]
+        },
+        "recipientUids": {
+          "type": "array",
+          "description": "Bounded list of target teacher UIDs (max 50) when audienceType is selected; empty when all."
+        },
+        "recipientCount": {
+          "type": "number"
+        },
+        "subject": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 180
+        },
+        "body": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 4000
+        },
+        "showInApp": {
+          "type": "boolean"
+        },
+        "emailDeliveryMode": {
+          "type": "string",
+          "enum": ["smtp", "resend", "in_app_only", "partial"]
+        },
+        "emailSentCount": {
+          "type": "number"
+        },
+        "emailFailedCount": {
+          "type": "number"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "id",
+        "senderUid",
+        "senderName",
+        "category",
+        "audienceType",
+        "recipientUids",
+        "recipientCount",
+        "subject",
+        "body",
+        "showInApp",
+        "emailDeliveryMode",
+        "emailSentCount",
+        "emailFailedCount",
+        "createdAt"
+      ]
+    },
+    "GroupMessage": {
+      "title": "GroupMessage",
+      "description": "In-app group message posted by verified participating teachers or platform administrators for real-time peer communication inside the app (strictly non-PII).",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "senderUid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "senderName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "senderSchool": {
+          "type": "string",
+          "maxLength": 160
+        },
+        "senderRole": {
+          "type": "string",
+          "enum": ["teacher", "admin"]
+        },
+        "visibility": {
+          "type": "string",
+          "enum": ["teachers"]
+        },
+        "topic": {
+          "type": "string",
+          "enum": ["general", "curriculum", "activity_idea", "announcement"]
+        },
+        "subject": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 180
+        },
+        "body": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 3000
+        },
+        "pinned": {
+          "type": "boolean"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "id",
+        "senderUid",
+        "senderName",
+        "senderRole",
+        "visibility",
+        "topic",
+        "subject",
+        "body",
+        "pinned",
+        "createdAt"
+      ]
+    },
+    "SitePresence": {
+      "title": "SitePresence",
+      "description": "Real-time online presence record per authenticated user (PII-isolated strictly to the owner and verified admins) enabling admins to see currently active teachers by email.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "email": {
+          "type": "string",
+          "format": "email",
+          "maxLength": 200
+        },
+        "displayName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "role": {
+          "type": "string",
+          "enum": ["teacher", "admin"]
+        },
+        "schoolName": {
+          "type": "string",
+          "maxLength": 160
+        },
+        "currentSection": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 48
+        },
+        "activeLessonTitle": {
+          "type": "string",
+          "maxLength": 160
+        },
+        "status": {
+          "type": "string",
+          "enum": ["online", "away"]
+        },
+        "lastSeenAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "uid",
+        "email",
+        "displayName",
+        "role",
+        "currentSection",
+        "status",
+        "lastSeenAt"
+      ]
+    },
+    "RecentLesson": {
+      "title": "RecentLesson",
+      "description": "Non-PII teacher community showcase snapshot of a teacher-produced lesson enabling teachers to discover and preview the latest 3 lessons produced across the platform.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "projectId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ownerId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "authorName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "schoolName": {
+          "type": "string",
+          "maxLength": 160
+        },
+        "visibility": {
+          "type": "string",
+          "enum": ["teachers"]
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200
+        },
+        "subject": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "stage": {
+          "type": "string",
+          "maxLength": 100
+        },
+        "grade": {
+          "type": "string",
+          "maxLength": 100
+        },
+        "semester": {
+          "type": "string",
+          "maxLength": 80
+        },
+        "durationMinutes": {
+          "type": "number"
+        },
+        "language": {
+          "type": "string",
+          "enum": ["ar", "en"]
+        },
+        "slidesCount": {
+          "type": "number"
+        },
+        "questionsCount": {
+          "type": "number"
+        },
+        "hasInteractive": {
+          "type": "boolean"
+        },
+        "hasCompetition": {
+          "type": "boolean"
+        },
+        "hasGame": {
+          "type": "boolean"
+        },
+        "lessonPlan": {
+          "type": "object"
+        },
+        "interactiveLesson": {
+          "type": "object"
+        },
+        "presentation": {
+          "type": "object"
+        },
+        "electronicCompetition": {
+          "type": "object"
+        },
+        "educationalGame": {
+          "type": "object"
+        },
+        "educationalReel": {
+          "type": "object"
+        },
+        "questionBank": {
+          "type": "array"
+        },
+        "designConfig": {
+          "type": "object"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "id",
+        "projectId",
+        "ownerId",
+        "authorName",
+        "visibility",
+        "title",
+        "subject",
+        "durationMinutes",
+        "language",
+        "slidesCount",
+        "questionsCount",
+        "hasInteractive",
+        "hasCompetition",
+        "hasGame",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "ProjectIndexEntry": {
+      "title": "ProjectIndexEntry",
+      "description": "Compact ~1-2 KB dashboard index metadata for a teacher's lesson project, allowing the dashboard to list lessons with >85% fewer Firestore read units and hydrate full lesson content only on demand.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ownerId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200
+        },
+        "subject": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "stage": {
+          "type": "string",
+          "maxLength": 100
+        },
+        "grade": {
+          "type": "string",
+          "maxLength": 100
+        },
+        "semester": {
+          "type": "string",
+          "maxLength": 80
+        },
+        "durationMinutes": {
+          "type": "number"
+        },
+        "studentLevel": {
+          "type": "string",
+          "maxLength": 80
+        },
+        "language": {
+          "type": "string",
+          "enum": ["ar", "en"]
+        },
+        "lessonType": {
+          "type": "string",
+          "maxLength": 100
+        },
+        "requestedSlides": {
+          "type": "number"
+        },
+        "interactivityLevel": {
+          "type": "string",
+          "maxLength": 60
+        },
+        "teachingStyle": {
+          "type": "string",
+          "maxLength": 100
+        },
+        "status": {
+          "type": "string",
+          "enum": ["draft", "analyzing", "ready", "archived"]
+        },
+        "folderId": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "scheduledSession": {
+          "type": "object"
+        },
+        "isShared": {
+          "type": "boolean"
+        },
+        "shareToken": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "collaborationEnabled": {
+          "type": "boolean"
+        },
+        "collabToken": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "revisionCount": {
+          "type": "number"
+        },
+        "slidesCount": {
+          "type": "number"
+        },
+        "questionsCount": {
+          "type": "number"
+        },
+        "stagesCount": {
+          "type": "number"
+        },
+        "hasLessonPlan": {
+          "type": "boolean"
+        },
+        "hasInteractive": {
+          "type": "boolean"
+        },
+        "hasCompetition": {
+          "type": "boolean"
+        },
+        "hasGame": {
+          "type": "boolean"
+        },
+        "hasReel": {
+          "type": "boolean"
+        },
+        "summaryHeadline": {
+          "type": "string",
+          "maxLength": 160
+        },
+        "summaryOverview": {
+          "type": "string",
+          "maxLength": 340
+        },
+        "summaryHighlights": {
+          "type": "array"
+        },
+        "summaryFocus": {
+          "type": "string",
+          "maxLength": 160
+        },
+        "summaryIsAi": {
+          "type": "boolean"
+        },
+        "planRowsCount": {
+          "type": "number"
+        },
+        "planCompletionPercent": {
+          "type": "number"
+        },
+        "auditScore": {
+          "type": "number"
+        },
+        "conceptsCount": {
+          "type": "number"
+        },
+        "quotesCount": {
+          "type": "number"
+        },
+        "competitionCount": {
+          "type": "number"
+        },
+        "reelScenesCount": {
+          "type": "number"
+        },
+        "templateId": {
+          "type": "string",
+          "maxLength": 60
+        },
+        "fontFamily": {
+          "type": "string",
+          "maxLength": 40
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "id",
+        "ownerId",
+        "title",
+        "subject",
+        "durationMinutes",
+        "language",
+        "requestedSlides",
+        "status",
+        "isShared",
+        "revisionCount",
+        "slidesCount",
+        "questionsCount",
+        "stagesCount",
+        "hasLessonPlan",
+        "hasInteractive",
+        "hasCompetition",
+        "hasGame",
+        "hasReel",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "PlatformQuotaDaily": {
+      "title": "PlatformQuotaDaily",
+      "description": "Compact daily aggregate Firestore read/write unit estimate keyed by Pacific date (YYYY-MM-DD) for early-warning monitoring in the Platform Admin Dashboard (strictly non-PII).",
+      "type": "object",
+      "properties": {
+        "dateKey": {
+          "type": "string",
+          "minLength": 10,
+          "maxLength": 10,
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"
+        },
+        "readUnits": {
+          "type": "number"
+        },
+        "writeUnits": {
+          "type": "number"
+        },
+        "realtimeUnits": {
+          "type": "number"
+        },
+        "indexLoadsCount": {
+          "type": "number"
+        },
+        "fullLoadsCount": {
+          "type": "number"
+        },
+        "quotaHitCount": {
+          "type": "number"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "dateKey",
+        "readUnits",
+        "writeUnits",
+        "realtimeUnits",
+        "indexLoadsCount",
+        "fullLoadsCount",
+        "quotaHitCount",
+        "updatedAt"
+      ]
+    },
+    "TeacherDailyAiQuota": {
+      "title": "TeacherDailyAiQuota",
+      "description": "Server-synced daily AI quota consumption snapshot per teacher keyed by UTC date (YYYY-MM-DD).",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "dateKey": {
+          "type": "string",
+          "minLength": 10,
+          "maxLength": 10,
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"
+        },
+        "lessonsUsed": {
+          "type": "number"
+        },
+        "opsUsed": {
+          "type": "number"
+        },
+        "updatedAtIso": {
+          "type": "string",
+          "maxLength": 40
+        }
+      },
+      "required": ["ownerId", "dateKey", "lessonsUsed", "opsUsed", "updatedAtIso"]
+    },
+    "ReferralRedemption": {
+      "title": "ReferralRedemption",
+      "description": "One-time verified colleague referral attribution record keyed by the joining teacher's UID.",
+      "type": "object",
+      "properties": {
+        "redeemerUid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "referrerCode": {
+          "type": "string",
+          "minLength": 4,
+          "maxLength": 64
+        },
+        "inviteTag": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "redeemerDisplayName": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["redeemerUid", "referrerCode", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/admins/{adminId}": {
+      "schema": { "$ref": "#/entities/AdminRecord" },
+      "description": "Authorized platform administrators managed strictly by verified admins."
+    },
+    "/teacherDirectory/{recordId}": {
+      "schema": { "$ref": "#/entities/TeacherDirectoryEntry" },
+      "description": "Official teacher files managed by the platform admin (name, email, teacher file number, status, plan)."
+    },
+    "/platformSettings/{settingId}": {
+      "schema": { "$ref": "#/entities/PlatformSettings" },
+      "description": "Global platform controls and access policies managed exclusively by admins."
+    },
+    "/platformQuotaDaily/{dateKey}": {
+      "schema": { "$ref": "#/entities/PlatformQuotaDaily" },
+      "description": "Daily Pacific-time Firestore usage estimate counters (read/write/realtime units & index savings) readable strictly by admins and monotonically incremented in bounded batches by verified sessions."
+    },
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/TeacherProfile" },
+      "description": "Teacher private profile and preferences isolated strictly to owner or admin."
+    },
+    "/users/{userId}/projectIndex/{projectId}": {
+      "schema": { "$ref": "#/entities/ProjectIndexEntry" },
+      "description": "Lightweight dashboard index entries for a teacher's lesson projects (~1-2 KB each), synced alongside /projects/{projectId} to minimize Firestore daily read units."
+    },
+    "/users/{userId}/customReferences/{refId}": {
+      "schema": { "$ref": "#/entities/TeacherCustomReference" },
+      "description": "Private teacher-authored Quranic verses, Hadiths, and scholarly quotes."
+    },
+    "/users/{userId}/referenceFavorites/{refId}": {
+      "schema": { "$ref": "#/entities/TeacherFavoriteReference" },
+      "description": "Private bookmark flags for a teacher's favorite Islamic references."
+    },
+    "/users/{userId}/lessonFolders/{folderId}": {
+      "schema": { "$ref": "#/entities/LessonFolder" },
+      "description": "Private teacher-created smart folders for organizing lessons in the dashboard."
+    },
+    "/users/{userId}/errorLogs/{logId}": {
+      "schema": { "$ref": "#/entities/ErrorLog" },
+      "description": "Immutable, non-PII diagnostic logs for AI generation and project load failures scoped to the teacher or platform admin."
+    },
+    "/users/{userId}/colleagueInvites/{inviteId}": {
+      "schema": { "$ref": "#/entities/ColleagueInvitation" },
+      "description": "Private teacher colleague invitations synced across devices for ambassador progress and referral tracking."
+    },
+    "/users/{userId}/dailyAiQuotas/{dateKey}": {
+      "schema": { "$ref": "#/entities/TeacherDailyAiQuota" },
+      "description": "Persistent per-teacher daily AI quota usage counters written through by the backend proxy."
+    },
+    "/referralRedemptions/{redeemerUid}": {
+      "schema": { "$ref": "#/entities/ReferralRedemption" },
+      "description": "One-time referral code redemption records attributed when a referred colleague joins and verifies their account."
+    },
+    "/projects/{projectId}": {
+      "schema": { "$ref": "#/entities/LessonProject" },
+      "description": "Private educational lesson projects owned by individual teachers (full admin oversight)."
+    },
+    "/projects/{projectId}/revisions/{revisionId}": {
+      "schema": { "$ref": "#/entities/ProjectRevision" },
+      "description": "Version history snapshots bound to parent project ownership."
+    },
+    "/projects/{projectId}/assets/{assetId}": {
+      "schema": { "$ref": "#/entities/ProjectAsset" },
+      "description": "Private Firebase Storage file index (source documents, PPTX decks, standalone HTML lessons) bound to parent project ownership."
+    },
+    "/projects/{projectId}/presence/{memberUid}": {
+      "schema": { "$ref": "#/entities/ProjectPresence" },
+      "description": "Live active-editor presence indicators for real-time collaborative editing, gated by parent project ownership or active collaborator membership."
+    },
+    "/collabInvites/{collabToken}": {
+      "schema": { "$ref": "#/entities/CollabInvite" },
+      "description": "Private real-time collaboration invite tokens accessible by exact unguessable token only (list strictly denied)."
+    },
+    "/collabInvites/{collabToken}/claims/{claimUid}": {
+      "schema": { "$ref": "#/entities/CollabInviteClaim" },
+      "description": "Atomic invite-claim proof records verifying a joining colleague possesses the private collaboration token."
+    },
+    "/sharedProjects/{shareToken}": {
+      "schema": { "$ref": "#/entities/SharedProject" },
+      "description": "Opt-in read-only shared lesson packages accessible by exact token only (list denied)."
+    },
+    "/sharedProjects/{shareToken}/submissions/{submissionId}": {
+      "schema": { "$ref": "#/entities/SharedSubmission" },
+      "description": "Student score submissions for shared interactive games and competitions, readable only by the lesson owner or admin."
+    },
+    "/teacherMessages/{messageId}": {
+      "schema": { "$ref": "#/entities/TeacherMessage" },
+      "description": "Admin-sent platform updates and private messages to participating teachers (non-PII, admin-created, readable by targeted teachers when showInApp is true)."
+    },
+    "/groupMessages/{messageId}": {
+      "schema": { "$ref": "#/entities/GroupMessage" },
+      "description": "In-app group messages shared among verified participating teachers and administrators (non-PII, verified create, author or admin delete, admin-only pin)."
+    },
+    "/sitePresence/{userId}": {
+      "schema": { "$ref": "#/entities/SitePresence" },
+      "description": "Real-time site online presence records (owner + admin only; strictly PII-isolated) enabling admins to view currently online teachers by email."
+    },
+    "/recentLessons/{projectId}": {
+      "schema": { "$ref": "#/entities/RecentLesson" },
+      "description": "Lightweight non-PII teacher community showcase cards (~1 KB each) enabling colleagues to browse the latest teacher lessons with minimal Firestore read units."
+    },
+    "/recentLessonDetails/{projectId}": {
+      "schema": { "$ref": "#/entities/RecentLesson" },
+      "description": "On-demand full sanitized non-PII preview snapshots for community lessons (single-document get only; list denied to protect Firestore quota)."
+    }
+  }
+}

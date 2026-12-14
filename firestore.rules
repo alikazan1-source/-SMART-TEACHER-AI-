@@ -1,0 +1,1494 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // --- Primitive Helpers ---
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerified() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidDateKey(id) {
+      return id is string && id.size() == 10 && id.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isAdmin() {
+      return isVerified() && (
+        (request.auth.token.email != null && request.auth.token.email.lower() == 'ali.kazan1@gmail.com') ||
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+      );
+    }
+
+    function isOptionalString(data, key, maxLen) {
+      return !(key in data) || (data[key] is string && data[key].size() <= maxLen);
+    }
+
+    function isOptionalMap(data, key) {
+      return !(key in data) || (data[key] is map);
+    }
+
+    function isOptionalListBounded(data, key, maxLen) {
+      return !(key in data) || (data[key] is list && data[key].size() <= maxLen);
+    }
+
+    function isProjectCollaborator(data) {
+      return ('collaborationEnabled' in data)
+        && data.collaborationEnabled == true
+        && ('collaboratorUids' in data)
+        && data.collaboratorUids is list
+        && request.auth.uid in data.collaboratorUids;
+    }
+
+    function isProjectCollaboratorList(data) {
+      return data.collaborationEnabled == true && request.auth.uid in data.collaboratorUids;
+    }
+
+    // --- Validation Blueprints ---
+    function isValidAdminRecord(data, adminId) {
+      return data.keys().hasAll(['uid', 'email', 'displayName', 'grantedByUid', 'createdAt'])
+      && data.keys().hasOnly(['uid', 'email', 'displayName', 'grantedByUid', 'createdAt'])
+      && data.uid is string && data.uid == adminId && isValidId(data.uid)
+      && data.email is string && data.email.size() >= 3 && data.email.size() <= 200
+      && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 120
+      && data.grantedByUid is string && data.grantedByUid == request.auth.uid && isValidId(data.grantedByUid)
+      && data.createdAt is timestamp;
+    }
+
+    function isValidTeacherDirectoryEntry(data, recordId) {
+      return data.keys().hasAll([
+        'id', 'fullName', 'email', 'emailLower', 'fileNumber',
+        'status', 'planTier', 'createdByUid', 'createdAt', 'updatedAt'
+      ])
+      && data.keys().hasOnly([
+        'id', 'fullName', 'email', 'emailLower', 'fileNumber',
+        'department', 'schoolName', 'status', 'planTier',
+        'linkedUid', 'notes', 'createdByUid', 'createdAt', 'updatedAt'
+      ])
+      && data.id is string && data.id == recordId && isValidId(data.id)
+      && data.fullName is string && data.fullName.size() >= 1 && data.fullName.size() <= 120
+      && data.email is string && data.email.size() >= 3 && data.email.size() <= 200
+      && data.emailLower is string && data.emailLower.size() >= 3 && data.emailLower.size() <= 200
+      && data.emailLower == data.email.lower()
+      && data.fileNumber is string && data.fileNumber.size() >= 1 && data.fileNumber.size() <= 60
+      && isOptionalString(data, 'department', 120)
+      && isOptionalString(data, 'schoolName', 160)
+      && data.status in ['active', 'suspended']
+      && data.planTier in ['starter', 'pro', 'institution']
+      && isOptionalString(data, 'linkedUid', 128)
+      && isOptionalString(data, 'notes', 400)
+      && data.createdByUid is string && isValidId(data.createdByUid)
+      && data.createdAt is timestamp
+      && data.updatedAt is timestamp;
+    }
+
+    function isValidPlatformSettings(data) {
+      return data.keys().hasAll([
+        'platformName', 'restrictLoginToRegisteredTeachers', 'allowPublicSharing',
+        'defaultDurationMinutes', 'maxSlidesLimit', 'updatedByUid', 'updatedAt'
+      ])
+      && data.keys().hasOnly([
+        'platformName', 'restrictLoginToRegisteredTeachers', 'allowPublicSharing',
+        'defaultDurationMinutes', 'maxSlidesLimit', 'maintenanceNotice',
+        'updatedByUid', 'updatedAt'
+      ])
+      && data.platformName is string && data.platformName.size() >= 1 && data.platformName.size() <= 120
+      && data.restrictLoginToRegisteredTeachers is bool
+      && data.allowPublicSharing is bool
+      && data.defaultDurationMinutes is number && data.defaultDurationMinutes >= 10 && data.defaultDurationMinutes <= 240
+      && data.maxSlidesLimit is number && data.maxSlidesLimit >= 6 && data.maxSlidesLimit <= 40
+      && isOptionalString(data, 'maintenanceNotice', 400)
+      && data.updatedByUid is string && data.updatedByUid == request.auth.uid && isValidId(data.updatedByUid)
+      && data.updatedAt is timestamp;
+    }
+
+    function isValidTeacherProfile(data, userId) {
+      return data.keys().hasAll([
+        'uid', 'displayName', 'email', 'preferredLanguage',
+        'defaultDuration', 'role', 'planTier', 'aiGenerationsCount',
+        'createdAt', 'updatedAt'
+      ])
+      && data.keys().hasOnly([
+        'uid', 'displayName', 'email', 'fileNumber', 'schoolName', 'schoolLogoDataUrl', 'specialty',
+        'preferredLanguage', 'defaultDuration', 'role', 'accountStatus', 'planTier',
+        'aiGenerationsCount', 'appearance', 'onboardingCompleted', 'customPublicUrl',
+        'createdAt', 'updatedAt'
+      ])
+      && data.uid is string && data.uid == userId && isValidId(data.uid)
+      && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 120
+      && data.email is string && data.email.size() >= 3 && data.email.size() <= 200
+      && isOptionalString(data, 'fileNumber', 60)
+      && isOptionalString(data, 'schoolName', 160)
+      && isOptionalString(data, 'schoolLogoDataUrl', 140000)
+      && isOptionalString(data, 'specialty', 120)
+      && data.preferredLanguage in ['ar', 'en']
+      && data.defaultDuration is number && data.defaultDuration >= 10 && data.defaultDuration <= 240
+      && data.role in ['teacher', 'admin']
+      && (!('accountStatus' in data) || data.accountStatus in ['active', 'suspended'])
+      && data.planTier in ['starter', 'pro', 'institution']
+      && data.aiGenerationsCount is number && data.aiGenerationsCount >= 0 && data.aiGenerationsCount <= 100000
+      && isOptionalMap(data, 'appearance')
+      && (!('onboardingCompleted' in data) || data.onboardingCompleted is bool)
+      && isOptionalString(data, 'customPublicUrl', 240)
+      && data.createdAt is timestamp
+      && data.updatedAt is timestamp;
+    }
+
+    function isValidLessonProject(data, projectId) {
+      return data.keys().hasAll([
+        'id', 'ownerId', 'title', 'subject', 'durationMinutes',
+        'language', 'requestedSlides', 'status', 'isShared',
+        'revisionCount', 'createdAt', 'updatedAt'
+      ])
+      && data.keys().hasOnly([
+        'id', 'ownerId', 'title', 'subject', 'stage', 'grade', 'semester',
+        'durationMinutes', 'studentLevel', 'language', 'lessonType',
+        'requestedSlides', 'interactivityLevel', 'teachingStyle', 'status',
+        'folderId', 'scheduledSession',
+        'sourceFile', 'analysis', 'lessonPlan', 'interactiveLesson',
+        'presentation', 'electronicCompetition', 'educationalGame', 'educationalReel', 'questionBank', 'designConfig', 'qualityAudit',
+        'isShared', 'shareToken',
+        'collaborationEnabled', 'collabToken', 'collaboratorUids', 'collaborators', 'lastEditedBy',
+        'revisionCount', 'createdAt', 'updatedAt'
+      ])
+      && data.id is string && data.id == projectId && isValidId(data.id)
+      && data.ownerId is string && isValidId(data.ownerId)
+      && data.title is string && data.title.size() >= 1 && data.title.size() <= 200
+      && data.subject is string && data.subject.size() >= 1 && data.subject.size() <= 120
+      && isOptionalString(data, 'stage', 100)
+      && isOptionalString(data, 'grade', 100)
+      && isOptionalString(data, 'semester', 80)
+      && data.durationMinutes is number && data.durationMinutes >= 10 && data.durationMinutes <= 240
+      && isOptionalString(data, 'studentLevel', 80)
+      && data.language in ['ar', 'en']
+      && isOptionalString(data, 'lessonType', 100)
+      && data.requestedSlides is number && data.requestedSlides >= 4 && data.requestedSlides <= 40
+      && isOptionalString(data, 'interactivityLevel', 60)
+      && isOptionalString(data, 'teachingStyle', 100)
+      && data.status in ['draft', 'analyzing', 'ready', 'archived']
+      && isOptionalString(data, 'folderId', 128)
+      && isOptionalMap(data, 'scheduledSession')
+      && isOptionalMap(data, 'sourceFile')
+      && isOptionalMap(data, 'analysis')
+      && isOptionalMap(data, 'lessonPlan')
+      && isOptionalMap(data, 'interactiveLesson')
+      && isOptionalMap(data, 'presentation')
+      && isOptionalMap(data, 'electronicCompetition')
+      && isOptionalMap(data, 'educationalGame')
+      && isOptionalMap(data, 'educationalReel')
+      && isOptionalListBounded(data, 'questionBank', 80)
+      && (!('questionBank' in data) || data.questionBank.size() == 0 || data.questionBank[0] is map)
+      && isOptionalMap(data, 'designConfig')
+      && isOptionalMap(data, 'qualityAudit')
+      && data.isShared is bool
+      && isOptionalString(data, 'shareToken', 128)
+      && (!('collaborationEnabled' in data) || data.collaborationEnabled is bool)
+      && (!('collabToken' in data) || (data.collabToken is string && data.collabToken.size() <= 128 && (data.collabToken == '' || isValidId(data.collabToken))))
+      && isOptionalListBounded(data, 'collaboratorUids', 15)
+      && (!('collaboratorUids' in data) || data.collaboratorUids.size() == 0 || (data.collaboratorUids[0] is string && isValidId(data.collaboratorUids[0])))
+      && isOptionalMap(data, 'collaborators')
+      && isOptionalMap(data, 'lastEditedBy')
+      && data.revisionCount is number && data.revisionCount >= 0 && data.revisionCount <= 10000
+      && data.createdAt is timestamp
+      && data.updatedAt is timestamp;
+    }
+
+    function isValidCollabInvite(data, collabToken) {
+      return data.keys().hasAll([
+        'token', 'projectId', 'ownerId', 'ownerName', 'lessonTitle', 'subject', 'active', 'createdAt', 'updatedAt'
+      ])
+      && data.keys().hasOnly([
+        'token', 'projectId', 'ownerId', 'ownerName', 'lessonTitle', 'subject', 'active', 'createdAt', 'updatedAt'
+      ])
+      && data.token is string && data.token == collabToken && data.token.size() >= 16 && isValidId(data.token)
+      && data.projectId is string && isValidId(data.projectId)
+      && data.ownerId is string && isValidId(data.ownerId)
+      && data.ownerName is string && data.ownerName.size() >= 1 && data.ownerName.size() <= 120
+      && data.lessonTitle is string && data.lessonTitle.size() >= 1 && data.lessonTitle.size() <= 200
+      && data.subject is string && data.subject.size() <= 120
+      && data.active is bool
+      && data.createdAt is timestamp
+      && data.updatedAt is timestamp;
+    }
+
+    function isValidCollabInviteClaim(data, claimUid) {
+      return data.keys().hasAll(['uid', 'projectId', 'displayName', 'createdAt'])
+      && data.keys().hasOnly(['uid', 'projectId', 'displayName', 'createdAt'])
+      && data.uid is string && data.uid == claimUid && data.uid == request.auth.uid && isValidId(data.uid)
+      && data.projectId is string && isValidId(data.projectId)
+      && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 120
+      && data.createdAt is timestamp;
+    }
+
+    function isValidProjectPresence(data, projectId, memberUid) {
+      return data.keys().hasAll(['uid', 'projectId', 'displayName', 'activeTab', 'isOwner', 'updatedAt'])
+      && data.keys().hasOnly(['uid', 'projectId', 'displayName', 'activeTab', 'isOwner', 'updatedAt'])
+      && data.uid is string && data.uid == memberUid && data.uid == request.auth.uid && isValidId(data.uid)
+      && data.projectId is string && data.projectId == projectId && isValidId(data.projectId)
+      && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 120
+      && data.activeTab is string && data.activeTab.size() >= 1 && data.activeTab.size() <= 40
+      && data.isOwner is bool
+      && data.updatedAt is timestamp;
+    }
+
+    function isValidProjectRevision(data, projectId) {
+      return data.keys().hasAll(['projectId', 'ownerId', 'label', 'snapshot', 'createdAt'])
+      && data.keys().hasOnly(['projectId', 'ownerId', 'label', 'snapshot', 'createdAt'])
+      && data.projectId is string && data.projectId == projectId && isValidId(data.projectId)
+      && data.ownerId is string && data.ownerId == request.auth.uid && isValidId(data.ownerId)
+      && data.label is string && data.label.size() >= 1 && data.label.size() <= 160
+      && data.snapshot is map
+      && data.createdAt is timestamp;
+    }
+
+    function isValidProjectAsset(data, projectId) {
+      return data.keys().hasAll([
+        'projectId', 'ownerId', 'kind', 'fileName', 'mimeType',
+        'sizeBytes', 'storagePath', 'createdAt'
+      ])
+      && data.keys().hasOnly([
+        'projectId', 'ownerId', 'kind', 'fileName', 'mimeType',
+        'sizeBytes', 'storagePath', 'downloadUrl', 'createdAt'
+      ])
+      && data.projectId is string && data.projectId == projectId && isValidId(data.projectId)
+      && data.ownerId is string && data.ownerId == request.auth.uid && isValidId(data.ownerId)
+      && data.kind in ['source', 'pptx', 'html']
+      && data.fileName is string && data.fileName.size() >= 1 && data.fileName.size() <= 180
+      && data.mimeType is string && data.mimeType.size() >= 3 && data.mimeType.size() <= 120
+      && data.sizeBytes is number && data.sizeBytes >= 1 && data.sizeBytes <= 20971520
+      && data.storagePath is string && data.storagePath.size() >= 1 && data.storagePath.size() <= 360
+      && data.storagePath.matches('^teachers/' + request.auth.uid + '/projects/' + projectId + '/(sources|exports)/[a-zA-Z0-9._\\-]+$')
+      && isOptionalString(data, 'downloadUrl', 1000)
+      && data.createdAt is timestamp;
+    }
+
+    function isValidSharedProject(data, shareToken) {
+      return data.keys().hasAll([
+        'shareToken', 'projectId', 'ownerId', 'title',
+        'subject', 'language', 'createdAt', 'updatedAt'
+      ])
+      && data.keys().hasOnly([
+        'shareToken', 'projectId', 'ownerId', 'teacherDisplayName',
+        'title', 'subject', 'grade', 'language', 'lessonPlan',
+        'interactiveLesson', 'presentation', 'electronicCompetition', 'educationalGame', 'educationalReel', 'designConfig',
+        'createdAt', 'updatedAt'
+      ])
+      && data.shareToken is string && data.shareToken == shareToken && isValidId(data.shareToken)
+      && data.projectId is string && isValidId(data.projectId)
+      && data.ownerId is string && isValidId(data.ownerId)
+      && isOptionalString(data, 'teacherDisplayName', 120)
+      && data.title is string && data.title.size() >= 1 && data.title.size() <= 200
+      && data.subject is string && data.subject.size() >= 1 && data.subject.size() <= 120
+      && isOptionalString(data, 'grade', 100)
+      && data.language in ['ar', 'en']
+      && isOptionalMap(data, 'lessonPlan')
+      && isOptionalMap(data, 'interactiveLesson')
+      && isOptionalMap(data, 'presentation')
+      && isOptionalMap(data, 'electronicCompetition')
+      && isOptionalMap(data, 'educationalGame')
+      && isOptionalMap(data, 'educationalReel')
+      && isOptionalMap(data, 'designConfig')
+      && data.createdAt is timestamp
+      && data.updatedAt is timestamp;
+    }
+
+    function isValidSharedSubmission(data, shareToken) {
+      return data.keys().hasAll([
+        'shareToken', 'projectId', 'studentName', 'activityType',
+        'score', 'accuracyPct', 'totalItems', 'elapsedSeconds', 'createdAt'
+      ])
+      && data.keys().hasOnly([
+        'shareToken', 'projectId', 'studentName', 'activityType', 'activityTitle',
+        'score', 'accuracyPct', 'totalItems', 'elapsedSeconds', 'missedItems', 'createdAt'
+      ])
+      && data.shareToken is string && data.shareToken == shareToken && isValidId(data.shareToken)
+      && data.projectId is string && isValidId(data.projectId)
+      && data.studentName is string && data.studentName.size() >= 1 && data.studentName.size() <= 80
+      && data.activityType in ['game', 'competition']
+      && isOptionalString(data, 'activityTitle', 160)
+      && data.score is number && data.score >= 0 && data.score <= 2000000
+      && data.accuracyPct is number && data.accuracyPct >= 0 && data.accuracyPct <= 100
+      && data.totalItems is number && data.totalItems >= 0 && data.totalItems <= 100
+      && data.elapsedSeconds is number && data.elapsedSeconds >= 0 && data.elapsedSeconds <= 14400
+      && isOptionalListBounded(data, 'missedItems', 25)
+      && (!('missedItems' in data) || data.missedItems.size() == 0 || (data.missedItems[0] is string && data.missedItems[0].size() <= 140))
+      && data.createdAt is timestamp;
+    }
+
+    function isValidTeacherCustomReference(data, userId, refId) {
+      return data.keys().hasAll([
+        'id', 'ownerId', 'type', 'topic', 'titleAr', 'text', 'source', 'createdAt', 'updatedAt'
+      ])
+      && data.keys().hasOnly([
+        'id', 'ownerId', 'type', 'topic', 'titleAr', 'titleEn',
+        'attribution', 'text', 'source', 'tags', 'createdAt', 'updatedAt'
+      ])
+      && data.id is string && data.id == refId && isValidId(data.id)
+      && data.ownerId is string && data.ownerId == userId && data.ownerId == request.auth.uid && isValidId(data.ownerId)
+      && data.type in ['quran', 'hadith', 'scholar']
+      && data.topic in ['aqidah', 'worship', 'ethics', 'family', 'knowledge', 'ahlulbayt', 'society']
+      && data.titleAr is string && data.titleAr.size() >= 1 && data.titleAr.size() <= 160
+      && isOptionalString(data, 'titleEn', 160)
+      && isOptionalString(data, 'attribution', 160)
+      && data.text is string && data.text.size() >= 2 && data.text.size() <= 1500
+      && data.source is string && data.source.size() >= 1 && data.source.size() <= 200
+      && isOptionalListBounded(data, 'tags', 10)
+      && (!('tags' in data) || data.tags.size() == 0 || data.tags[0] is string)
+      && data.createdAt is timestamp
+      && data.updatedAt is timestamp;
+    }
+
+    function isValidTeacherFavoriteReference(data, userId, refId) {
+      return data.keys().hasAll(['refId', 'ownerId', 'createdAt'])
+      && data.keys().hasOnly(['refId', 'ownerId', 'createdAt'])
+      && data.refId is string && data.refId == refId && isValidId(data.refId)
+      && data.ownerId is string && data.ownerId == userId && data.ownerId == request.auth.uid && isValidId(data.ownerId)
+      && data.createdAt is timestamp;
+    }
+
+    function isValidLessonFolder(data, userId, folderId) {
+      return data.keys().hasAll(['id', 'ownerId', 'name', 'color', 'createdAt', 'updatedAt'])
+      && data.keys().hasOnly(['id', 'ownerId', 'name', 'color', 'description', 'createdAt', 'updatedAt'])
+      && data.id is string && data.id == folderId && isValidId(data.id)
+      && data.ownerId is string && data.ownerId == userId && data.ownerId == request.auth.uid && isValidId(data.ownerId)
+      && data.name is string && data.name.size() >= 1 && data.name.size() <= 80
+      && data.color in ['navy', 'gold', 'emerald', 'indigo', 'rose', 'teal']
+      && isOptionalString(data, 'description', 200)
+      && data.createdAt is timestamp
+      && data.updatedAt is timestamp;
+    }
+
+    function isValidErrorLog(data, userId, logId) {
+      return data.keys().hasAll([
+        'id', 'ownerId', 'category', 'severity', 'operation',
+        'code', 'message', 'route', 'retryable', 'createdAt'
+      ])
+      && data.keys().hasOnly([
+        'id', 'ownerId', 'category', 'severity', 'operation',
+        'code', 'message', 'route', 'retryable', 'projectId', 'httpStatus', 'createdAt'
+      ])
+      && data.id is string && data.id == logId && isValidId(data.id)
+      && data.ownerId is string && data.ownerId == userId && data.ownerId == request.auth.uid && isValidId(data.ownerId)
+      && data.category in [
+        'ai_analysis', 'ai_generation', 'project_load', 'project_save',
+        'auth', 'network', 'quota', 'permission', 'export', 'runtime'
+      ]
+      && data.severity in ['warning', 'error', 'critical']
+      && data.operation is string && data.operation.size() >= 1 && data.operation.size() <= 80
+      && data.code is string && data.code.size() >= 1 && data.code.size() <= 64
+      && data.message is string && data.message.size() >= 1 && data.message.size() <= 300
+      && data.route is string && data.route.size() >= 1 && data.route.size() <= 120
+      && data.retryable is bool
+      && (!('projectId' in data) || (data.projectId is string && isValidId(data.projectId)))
+      && (!('httpStatus' in data) || (data.httpStatus is number && data.httpStatus >= 100 && data.httpStatus <= 599))
+      && data.createdAt is timestamp;
+    }
+
+    function isValidColleagueInvitation(data, userId, inviteId) {
+      return data.keys().hasAll([
+        'id', 'ownerId', 'channel', 'inviteCode', 'inviteUrl', 'createdAt'
+      ])
+      && data.keys().hasOnly([
+        'id', 'ownerId', 'channel', 'recipientEmail', 'recipientName', 'label',
+        'inviteCode', 'inviteUrl', 'note', 'createdAt'
+      ])
+      && data.id is string && data.id == inviteId && isValidId(data.id)
+      && data.ownerId is string && data.ownerId == userId && data.ownerId == request.auth.uid && isValidId(data.ownerId)
+      && data.channel in ['email', 'link']
+      && isOptionalString(data, 'recipientEmail', 200)
+      && isOptionalString(data, 'recipientName', 120)
+      && isOptionalString(data, 'label', 80)
+      && data.inviteCode is string && data.inviteCode.size() >= 1 && data.inviteCode.size() <= 64
+      && data.inviteUrl is string && data.inviteUrl.size() >= 8 && data.inviteUrl.size() <= 400
+      && isOptionalString(data, 'note', 300)
+      && data.createdAt is timestamp;
+    }
+
+    function isValidTeacherMessage(data, messageId) {
+      return data.keys().hasAll([
+        'id', 'senderUid', 'senderName', 'category', 'audienceType',
+        'recipientUids', 'recipientCount', 'subject', 'body', 'showInApp',
+        'emailDeliveryMode', 'emailSentCount', 'emailFailedCount', 'createdAt'
+      ])
+      && data.keys().hasOnly([
+        'id', 'senderUid', 'senderName', 'category', 'audienceType',
+        'recipientUids', 'recipientCount', 'subject', 'body', 'showInApp',
+        'emailDeliveryMode', 'emailSentCount', 'emailFailedCount', 'createdAt'
+      ])
+      && data.id is string && data.id == messageId && isValidId(data.id)
+      && data.senderUid is string && data.senderUid == request.auth.uid && isValidId(data.senderUid)
+      && data.senderName is string && data.senderName.size() >= 1 && data.senderName.size() <= 120
+      && data.category in ['app_update', 'private_message', 'announcement']
+      && data.audienceType in ['all', 'selected']
+      && data.recipientUids is list && data.recipientUids.size() <= 50
+      && (data.recipientUids.size() == 0 || (data.recipientUids[0] is string && isValidId(data.recipientUids[0])))
+      && data.recipientCount is number && data.recipientCount >= 1 && data.recipientCount <= 5000
+      && data.subject is string && data.subject.size() >= 1 && data.subject.size() <= 180
+      && data.body is string && data.body.size() >= 1 && data.body.size() <= 4000
+      && data.showInApp is bool
+      && data.emailDeliveryMode in ['smtp', 'resend', 'in_app_only', 'partial']
+      && data.emailSentCount is number && data.emailSentCount >= 0 && data.emailSentCount <= 5000
+      && data.emailFailedCount is number && data.emailFailedCount >= 0 && data.emailFailedCount <= 5000
+      && data.createdAt is timestamp;
+    }
+
+    function isValidGroupMessage(data, messageId) {
+      return data.keys().hasAll([
+        'id', 'senderUid', 'senderName', 'senderRole', 'visibility',
+        'topic', 'subject', 'body', 'pinned', 'createdAt'
+      ])
+      && data.keys().hasOnly([
+        'id', 'senderUid', 'senderName', 'senderSchool', 'senderRole', 'visibility',
+        'topic', 'subject', 'body', 'pinned', 'createdAt'
+      ])
+      && data.id is string && data.id == messageId && isValidId(data.id)
+      && data.senderUid is string && isValidId(data.senderUid)
+      && data.senderName is string && data.senderName.size() >= 1 && data.senderName.size() <= 120
+      && isOptionalString(data, 'senderSchool', 160)
+      && data.senderRole in ['teacher', 'admin']
+      && data.visibility == 'teachers'
+      && data.topic in ['general', 'curriculum', 'activity_idea', 'announcement']
+      && data.subject is string && data.subject.size() >= 1 && data.subject.size() <= 180
+      && data.body is string && data.body.size() >= 1 && data.body.size() <= 3000
+      && data.pinned is bool
+      && data.createdAt is timestamp;
+    }
+
+    function isValidSitePresence(data, userId) {
+      return data.keys().hasAll([
+        'uid', 'email', 'displayName', 'role', 'currentSection', 'status', 'lastSeenAt'
+      ])
+      && data.keys().hasOnly([
+        'uid', 'email', 'displayName', 'role', 'schoolName',
+        'currentSection', 'activeLessonTitle', 'status', 'lastSeenAt'
+      ])
+      && data.uid is string && data.uid == userId && data.uid == request.auth.uid && isValidId(data.uid)
+      && data.email is string && data.email.size() >= 3 && data.email.size() <= 200
+      && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 120
+      && data.role in ['teacher', 'admin']
+      && isOptionalString(data, 'schoolName', 160)
+      && data.currentSection is string && data.currentSection.size() >= 1 && data.currentSection.size() <= 48
+      && isOptionalString(data, 'activeLessonTitle', 160)
+      && data.status in ['online', 'away']
+      && data.lastSeenAt is timestamp;
+    }
+
+    function isValidRecentLesson(data, projectId) {
+      return data.keys().hasAll([
+        'id', 'projectId', 'ownerId', 'authorName', 'visibility',
+        'title', 'subject', 'durationMinutes', 'language',
+        'slidesCount', 'questionsCount', 'hasInteractive', 'hasCompetition', 'hasGame',
+        'createdAt', 'updatedAt'
+      ])
+      && data.keys().hasOnly([
+        'id', 'projectId', 'ownerId', 'authorName', 'schoolName', 'visibility',
+        'title', 'subject', 'stage', 'grade', 'semester', 'durationMinutes', 'language',
+        'slidesCount', 'questionsCount', 'hasInteractive', 'hasCompetition', 'hasGame',
+        'lessonPlan', 'interactiveLesson', 'presentation', 'electronicCompetition',
+        'educationalGame', 'educationalReel', 'questionBank', 'designConfig',
+        'createdAt', 'updatedAt'
+      ])
+      && data.id is string && data.id == projectId && isValidId(data.id)
+      && data.projectId is string && data.projectId == projectId && isValidId(data.projectId)
+      && data.ownerId is string && isValidId(data.ownerId)
+      && data.authorName is string && data.authorName.size() >= 1 && data.authorName.size() <= 120
+      && isOptionalString(data, 'schoolName', 160)
+      && data.visibility == 'teachers'
+      && data.title is string && data.title.size() >= 1 && data.title.size() <= 200
+      && data.subject is string && data.subject.size() >= 1 && data.subject.size() <= 120
+      && isOptionalString(data, 'stage', 100)
+      && isOptionalString(data, 'grade', 100)
+      && isOptionalString(data, 'semester', 80)
+      && data.durationMinutes is number && data.durationMinutes >= 10 && data.durationMinutes <= 240
+      && data.language in ['ar', 'en']
+      && data.slidesCount is number && data.slidesCount >= 0 && data.slidesCount <= 60
+      && data.questionsCount is number && data.questionsCount >= 0 && data.questionsCount <= 100
+      && data.hasInteractive is bool
+      && data.hasCompetition is bool
+      && data.hasGame is bool
+      && isOptionalMap(data, 'lessonPlan')
+      && isOptionalMap(data, 'interactiveLesson')
+      && isOptionalMap(data, 'presentation')
+      && isOptionalMap(data, 'electronicCompetition')
+      && isOptionalMap(data, 'educationalGame')
+      && isOptionalMap(data, 'educationalReel')
+      && isOptionalListBounded(data, 'questionBank', 80)
+      && (!('questionBank' in data) || data.questionBank.size() == 0 || data.questionBank[0] is map)
+      && isOptionalMap(data, 'designConfig')
+      && data.createdAt is timestamp
+      && data.updatedAt is timestamp;
+    }
+
+    function isValidProjectIndexEntry(data, userId, projectId) {
+      return data.keys().hasAll([
+        'id', 'ownerId', 'title', 'subject', 'durationMinutes', 'language',
+        'requestedSlides', 'status', 'isShared', 'revisionCount',
+        'slidesCount', 'questionsCount', 'stagesCount',
+        'hasLessonPlan', 'hasInteractive', 'hasCompetition', 'hasGame', 'hasReel',
+        'createdAt', 'updatedAt'
+      ])
+      && data.keys().hasOnly([
+        'id', 'ownerId', 'title', 'subject', 'stage', 'grade', 'semester',
+        'durationMinutes', 'studentLevel', 'language', 'lessonType',
+        'requestedSlides', 'interactivityLevel', 'teachingStyle', 'status',
+        'folderId', 'scheduledSession', 'isShared', 'shareToken',
+        'collaborationEnabled', 'collabToken', 'revisionCount',
+        'slidesCount', 'questionsCount', 'stagesCount',
+        'hasLessonPlan', 'hasInteractive', 'hasCompetition', 'hasGame', 'hasReel',
+        'summaryHeadline', 'summaryOverview', 'summaryHighlights', 'summaryFocus', 'summaryIsAi',
+        'planRowsCount', 'planCompletionPercent', 'auditScore',
+        'conceptsCount', 'quotesCount', 'competitionCount', 'reelScenesCount',
+        'templateId', 'fontFamily', 'createdAt', 'updatedAt'
+      ])
+      && data.id is string && data.id == projectId && isValidId(data.id)
+      && data.ownerId is string && data.ownerId == userId && isValidId(data.ownerId)
+      && data.title is string && data.title.size() >= 1 && data.title.size() <= 200
+      && data.subject is string && data.subject.size() >= 1 && data.subject.size() <= 120
+      && isOptionalString(data, 'stage', 100)
+      && isOptionalString(data, 'grade', 100)
+      && isOptionalString(data, 'semester', 80)
+      && data.durationMinutes is number && data.durationMinutes >= 10 && data.durationMinutes <= 240
+      && isOptionalString(data, 'studentLevel', 80)
+      && data.language in ['ar', 'en']
+      && isOptionalString(data, 'lessonType', 100)
+      && data.requestedSlides is number && data.requestedSlides >= 4 && data.requestedSlides <= 40
+      && isOptionalString(data, 'interactivityLevel', 60)
+      && isOptionalString(data, 'teachingStyle', 100)
+      && data.status in ['draft', 'analyzing', 'ready', 'archived']
+      && isOptionalString(data, 'folderId', 128)
+      && isOptionalMap(data, 'scheduledSession')
+      && data.isShared is bool
+      && isOptionalString(data, 'shareToken', 128)
+      && (!('collaborationEnabled' in data) || data.collaborationEnabled is bool)
+      && (!('collabToken' in data) || (data.collabToken is string && data.collabToken.size() <= 128 && (data.collabToken == '' || isValidId(data.collabToken))))
+      && data.revisionCount is number && data.revisionCount >= 0 && data.revisionCount <= 10000
+      && data.slidesCount is number && data.slidesCount >= 0 && data.slidesCount <= 60
+      && data.questionsCount is number && data.questionsCount >= 0 && data.questionsCount <= 100
+      && data.stagesCount is number && data.stagesCount >= 0 && data.stagesCount <= 30
+      && data.hasLessonPlan is bool
+      && data.hasInteractive is bool
+      && data.hasCompetition is bool
+      && data.hasGame is bool
+      && data.hasReel is bool
+      && isOptionalString(data, 'summaryHeadline', 160)
+      && isOptionalString(data, 'summaryOverview', 340)
+      && isOptionalListBounded(data, 'summaryHighlights', 4)
+      && (!('summaryHighlights' in data) || data.summaryHighlights.size() == 0 || (data.summaryHighlights[0] is string && data.summaryHighlights[0].size() <= 160))
+      && isOptionalString(data, 'summaryFocus', 160)
+      && (!('summaryIsAi' in data) || data.summaryIsAi is bool)
+      && (!('planRowsCount' in data) || (data.planRowsCount is number && data.planRowsCount >= 0 && data.planRowsCount <= 100))
+      && (!('planCompletionPercent' in data) || (data.planCompletionPercent is number && data.planCompletionPercent >= 0 && data.planCompletionPercent <= 100))
+      && (!('auditScore' in data) || (data.auditScore is number && data.auditScore >= 0 && data.auditScore <= 100))
+      && (!('conceptsCount' in data) || (data.conceptsCount is number && data.conceptsCount >= 0 && data.conceptsCount <= 200))
+      && (!('quotesCount' in data) || (data.quotesCount is number && data.quotesCount >= 0 && data.quotesCount <= 200))
+      && (!('competitionCount' in data) || (data.competitionCount is number && data.competitionCount >= 0 && data.competitionCount <= 100))
+      && (!('reelScenesCount' in data) || (data.reelScenesCount is number && data.reelScenesCount >= 0 && data.reelScenesCount <= 50))
+      && isOptionalString(data, 'templateId', 60)
+      && isOptionalString(data, 'fontFamily', 40)
+      && data.createdAt is timestamp
+      && data.updatedAt is timestamp;
+    }
+
+    function isValidPlatformQuotaDaily(data, dateKey) {
+      return data.keys().hasAll([
+        'dateKey', 'readUnits', 'writeUnits', 'realtimeUnits',
+        'indexLoadsCount', 'fullLoadsCount', 'quotaHitCount', 'updatedAt'
+      ])
+      && data.keys().hasOnly([
+        'dateKey', 'readUnits', 'writeUnits', 'realtimeUnits',
+        'indexLoadsCount', 'fullLoadsCount', 'quotaHitCount', 'updatedAt'
+      ])
+      && data.dateKey is string && data.dateKey == dateKey && isValidDateKey(data.dateKey)
+      && data.readUnits is number && data.readUnits >= 0 && data.readUnits <= 10000000
+      && data.writeUnits is number && data.writeUnits >= 0 && data.writeUnits <= 10000000
+      && data.realtimeUnits is number && data.realtimeUnits >= 0 && data.realtimeUnits <= 10000000
+      && data.indexLoadsCount is number && data.indexLoadsCount >= 0 && data.indexLoadsCount <= 1000000
+      && data.fullLoadsCount is number && data.fullLoadsCount >= 0 && data.fullLoadsCount <= 1000000
+      && data.quotaHitCount is number && data.quotaHitCount >= 0 && data.quotaHitCount <= 100000
+      && data.updatedAt is timestamp;
+    }
+
+    function isValidTeacherDailyAiQuota(data, userId, dateKey) {
+      return data.keys().hasAll(['ownerId', 'dateKey', 'lessonsUsed', 'opsUsed', 'updatedAtIso'])
+      && data.keys().hasOnly(['ownerId', 'dateKey', 'lessonsUsed', 'opsUsed', 'updatedAtIso'])
+      && data.ownerId is string && data.ownerId == userId && isValidId(data.ownerId)
+      && data.dateKey is string && data.dateKey == dateKey && isValidDateKey(data.dateKey)
+      && data.lessonsUsed is number && data.lessonsUsed >= 0 && data.lessonsUsed <= 5000
+      && data.opsUsed is number && data.opsUsed >= 0 && data.opsUsed <= 20000
+      && data.updatedAtIso is string && data.updatedAtIso.size() >= 10 && data.updatedAtIso.size() <= 40;
+    }
+
+    function isValidReferralRedemption(data, redeemerUid) {
+      return data.keys().hasAll(['redeemerUid', 'referrerCode', 'createdAt'])
+      && data.keys().hasOnly(['redeemerUid', 'referrerCode', 'inviteTag', 'redeemerDisplayName', 'createdAt'])
+      && data.redeemerUid is string && data.redeemerUid == redeemerUid && isValidId(data.redeemerUid)
+      && data.referrerCode is string && data.referrerCode.size() >= 4 && data.referrerCode.size() <= 64
+      && isOptionalString(data, 'inviteTag', 64)
+      && isOptionalString(data, 'redeemerDisplayName', 120)
+      && data.createdAt is timestamp;
+    }
+
+    // --- Collection Rules ---
+
+    // Admins registry: verified admins can read/manage co-admins; users can check own admin status
+    match /admins/{adminId} {
+      allow get: if isVerified() && isValidId(adminId) && (request.auth.uid == adminId || isAdmin());
+      allow list: if isAdmin();
+      allow create: if isAdmin()
+        && isValidId(adminId)
+        && isValidAdminRecord(incoming(), adminId)
+        && incoming().createdAt == request.time;
+      allow update: if false;
+      allow delete: if isAdmin() && isValidId(adminId) && request.auth.uid != adminId;
+    }
+
+    // Official Teacher Directory (Name, Email, Teacher File Number) — Admin full control; teacher can read ONLY own email record
+    match /teacherDirectory/{recordId} {
+      allow get: if isSignedIn()
+        && isValidId(recordId)
+        && (
+          isAdmin() ||
+          (request.auth.token.email != null && existing().emailLower == request.auth.token.email.lower())
+        );
+      allow list: if isSignedIn()
+        && (
+          isAdmin() ||
+          (request.auth.token.email != null && resource.data.emailLower == request.auth.token.email.lower())
+        );
+      allow create: if isAdmin()
+        && isValidId(recordId)
+        && isValidTeacherDirectoryEntry(incoming(), recordId)
+        && incoming().createdByUid == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isAdmin()
+        && isValidId(recordId)
+        && isValidTeacherDirectoryEntry(incoming(), recordId)
+        && incoming().id == existing().id
+        && incoming().createdByUid == existing().createdByUid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time;
+      allow delete: if isAdmin() && isValidId(recordId);
+    }
+
+    // Global Platform Settings: readable by signed-in users (non-PII policies), writable strictly by admins
+    match /platformSettings/{settingId} {
+      allow get: if isSignedIn() && settingId == 'general';
+      allow list: if false;
+      allow create: if isAdmin()
+        && settingId == 'general'
+        && isValidPlatformSettings(incoming())
+        && incoming().updatedAt == request.time;
+      allow update: if isAdmin()
+        && settingId == 'general'
+        && isValidPlatformSettings(incoming())
+        && incoming().updatedAt == request.time;
+      allow delete: if false;
+    }
+
+    // Daily Firestore quota usage counters keyed by Pacific date (YYYY-MM-DD): admin-read only, bounded monotonic increments by verified sessions
+    match /platformQuotaDaily/{dateKey} {
+      allow get: if isAdmin() && isValidDateKey(dateKey);
+      allow list: if isAdmin();
+      allow create: if isVerified()
+        && isValidDateKey(dateKey)
+        && isValidPlatformQuotaDaily(incoming(), dateKey)
+        && incoming().updatedAt == request.time
+        && (
+          isAdmin() ||
+          (
+            incoming().readUnits <= 5000
+            && incoming().writeUnits <= 5000
+            && incoming().realtimeUnits <= 5000
+            && incoming().indexLoadsCount <= 500
+            && incoming().fullLoadsCount <= 500
+            && incoming().quotaHitCount <= 20
+          )
+        );
+      allow update: if isVerified()
+        && isValidDateKey(dateKey)
+        && isValidPlatformQuotaDaily(incoming(), dateKey)
+        && incoming().dateKey == existing().dateKey
+        && incoming().updatedAt == request.time
+        && (
+          isAdmin() ||
+          (
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'readUnits', 'writeUnits', 'realtimeUnits',
+              'indexLoadsCount', 'fullLoadsCount', 'quotaHitCount', 'updatedAt'
+            ])
+            && incoming().readUnits >= existing().readUnits
+            && incoming().readUnits <= existing().readUnits + 5000
+            && incoming().writeUnits >= existing().writeUnits
+            && incoming().writeUnits <= existing().writeUnits + 5000
+            && incoming().realtimeUnits >= existing().realtimeUnits
+            && incoming().realtimeUnits <= existing().realtimeUnits + 5000
+            && incoming().indexLoadsCount >= existing().indexLoadsCount
+            && incoming().indexLoadsCount <= existing().indexLoadsCount + 500
+            && incoming().fullLoadsCount >= existing().fullLoadsCount
+            && incoming().fullLoadsCount <= existing().fullLoadsCount + 500
+            && incoming().quotaHitCount >= existing().quotaHitCount
+            && incoming().quotaHitCount <= existing().quotaHitCount + 20
+          )
+        );
+      allow delete: if isAdmin() && isValidDateKey(dateKey);
+    }
+
+    // Teacher private profiles (PII strictly isolated to owner or admin; accountStatus/role/planTier strictly admin-controlled)
+    match /users/{userId} {
+      allow get: if isSignedIn() && isValidId(userId) && (request.auth.uid == userId || isAdmin());
+      allow list: if isAdmin();
+      allow create: if isVerified()
+        && isValidId(userId)
+        && request.auth.uid == userId
+        && isValidTeacherProfile(incoming(), userId)
+        && incoming().role == 'teacher'
+        && (!('accountStatus' in incoming()) || incoming().accountStatus == 'active')
+        && incoming().planTier == 'starter'
+        && incoming().aiGenerationsCount == 0
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isVerified()
+        && isValidId(userId)
+        && isValidTeacherProfile(incoming(), userId)
+        && incoming().uid == existing().uid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          isAdmin() ||
+          (
+            request.auth.uid == userId
+            && incoming().role == existing().role
+            && incoming().planTier == existing().planTier
+            && (
+              incoming().diff(existing()).affectedKeys().hasOnly([
+                'displayName', 'fileNumber', 'schoolName', 'schoolLogoDataUrl', 'specialty', 'preferredLanguage',
+                'defaultDuration', 'appearance', 'onboardingCompleted', 'customPublicUrl', 'updatedAt'
+              ]) ||
+              incoming().diff(existing()).affectedKeys().hasOnly([
+                'aiGenerationsCount', 'updatedAt'
+              ])
+            )
+          )
+        );
+      allow delete: if isVerified() && isValidId(userId) && (request.auth.uid == userId || isAdmin());
+
+      // Lightweight dashboard lesson index (~1-2 KB/doc) synced with /projects/{projectId} to reduce Firestore read units by >85%
+      match /projectIndex/{projectId} {
+        allow get: if isSignedIn() && isValidId(userId) && isValidId(projectId) && (request.auth.uid == userId || isAdmin());
+        allow list: if isSignedIn() && isValidId(userId) && (isAdmin() || (request.auth.uid == userId && resource.data.ownerId == request.auth.uid));
+        allow create: if isVerified()
+          && isValidId(userId)
+          && isValidId(projectId)
+          && request.auth.uid == userId
+          && isValidProjectIndexEntry(incoming(), userId, projectId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && exists(/databases/$(database)/documents/projects/$(projectId))
+          && get(/databases/$(database)/documents/projects/$(projectId)).data.ownerId == request.auth.uid;
+        allow update: if isVerified()
+          && isValidId(userId)
+          && isValidId(projectId)
+          && isValidProjectIndexEntry(incoming(), userId, projectId)
+          && incoming().id == existing().id
+          && incoming().ownerId == existing().ownerId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && (
+            isAdmin() ||
+            (
+              request.auth.uid == userId
+              && incoming().diff(existing()).affectedKeys().hasOnly([
+                'title', 'subject', 'stage', 'grade', 'semester', 'durationMinutes',
+                'studentLevel', 'language', 'lessonType', 'requestedSlides',
+                'interactivityLevel', 'teachingStyle', 'status', 'folderId',
+                'scheduledSession', 'isShared', 'shareToken', 'collaborationEnabled',
+                'collabToken', 'revisionCount', 'slidesCount', 'questionsCount',
+                'stagesCount', 'hasLessonPlan', 'hasInteractive', 'hasCompetition',
+                'hasGame', 'hasReel', 'summaryHeadline', 'summaryOverview',
+                'summaryHighlights', 'summaryFocus', 'summaryIsAi',
+                'planRowsCount', 'planCompletionPercent', 'auditScore',
+                'conceptsCount', 'quotesCount', 'competitionCount', 'reelScenesCount',
+                'templateId', 'fontFamily', 'updatedAt'
+              ])
+            )
+          );
+        allow delete: if isVerified() && isValidId(userId) && isValidId(projectId) && (request.auth.uid == userId || isAdmin());
+      }
+
+      // Teacher private personal Islamic references (owner-only, verified)
+      match /customReferences/{refId} {
+        allow get: if isSignedIn() && isValidId(userId) && isValidId(refId) && request.auth.uid == userId;
+        allow list: if isSignedIn() && isValidId(userId) && request.auth.uid == userId && resource.data.ownerId == request.auth.uid;
+        allow create: if isVerified()
+          && isValidId(userId)
+          && isValidId(refId)
+          && request.auth.uid == userId
+          && isValidTeacherCustomReference(incoming(), userId, refId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time;
+        allow update: if isVerified()
+          && isValidId(userId)
+          && isValidId(refId)
+          && request.auth.uid == userId
+          && isValidTeacherCustomReference(incoming(), userId, refId)
+          && incoming().id == existing().id
+          && incoming().ownerId == existing().ownerId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'type', 'topic', 'titleAr', 'titleEn', 'attribution', 'text', 'source', 'tags', 'updatedAt'
+          ]);
+        allow delete: if isVerified() && isValidId(userId) && isValidId(refId) && request.auth.uid == userId;
+      }
+
+      // Teacher private favorite reference bookmarks (owner-only, verified)
+      match /referenceFavorites/{refId} {
+        allow get: if isSignedIn() && isValidId(userId) && isValidId(refId) && request.auth.uid == userId;
+        allow list: if isSignedIn() && isValidId(userId) && request.auth.uid == userId && resource.data.ownerId == request.auth.uid;
+        allow create: if isVerified()
+          && isValidId(userId)
+          && isValidId(refId)
+          && request.auth.uid == userId
+          && isValidTeacherFavoriteReference(incoming(), userId, refId)
+          && incoming().createdAt == request.time;
+        allow update: if false;
+        allow delete: if isVerified() && isValidId(userId) && isValidId(refId) && request.auth.uid == userId;
+      }
+
+      // Teacher private custom lesson folders (owner-only, verified)
+      match /lessonFolders/{folderId} {
+        allow get: if isSignedIn() && isValidId(userId) && isValidId(folderId) && request.auth.uid == userId;
+        allow list: if isSignedIn() && isValidId(userId) && request.auth.uid == userId && resource.data.ownerId == request.auth.uid;
+        allow create: if isVerified()
+          && isValidId(userId)
+          && isValidId(folderId)
+          && request.auth.uid == userId
+          && isValidLessonFolder(incoming(), userId, folderId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time;
+        allow update: if isVerified()
+          && isValidId(userId)
+          && isValidId(folderId)
+          && request.auth.uid == userId
+          && isValidLessonFolder(incoming(), userId, folderId)
+          && incoming().id == existing().id
+          && incoming().ownerId == existing().ownerId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'color', 'description', 'updatedAt']);
+        allow delete: if isVerified() && isValidId(userId) && isValidId(folderId) && request.auth.uid == userId;
+      }
+
+      // Teacher non-PII diagnostic error logs (immutable; owner create/read/delete, admin read/delete)
+      match /errorLogs/{logId} {
+        allow get: if isSignedIn() && isValidId(userId) && isValidId(logId) && (request.auth.uid == userId || isAdmin());
+        allow list: if isSignedIn() && isValidId(userId) && (isAdmin() || (request.auth.uid == userId && resource.data.ownerId == request.auth.uid));
+        allow create: if isVerified()
+          && isValidId(userId)
+          && isValidId(logId)
+          && request.auth.uid == userId
+          && isValidErrorLog(incoming(), userId, logId)
+          && incoming().createdAt == request.time;
+        allow update: if false;
+        allow delete: if isVerified() && isValidId(userId) && isValidId(logId) && (request.auth.uid == userId || isAdmin());
+      }
+
+      // Teacher colleague invitations synced across devices (owner-only)
+      match /colleagueInvites/{inviteId} {
+        allow get: if isSignedIn() && isValidId(userId) && isValidId(inviteId) && request.auth.uid == userId;
+        allow list: if isSignedIn() && isValidId(userId) && request.auth.uid == userId && resource.data.ownerId == request.auth.uid;
+        allow create: if isVerified()
+          && isValidId(userId)
+          && isValidId(inviteId)
+          && request.auth.uid == userId
+          && isValidColleagueInvitation(incoming(), userId, inviteId)
+          && incoming().createdAt == request.time;
+        allow update: if false;
+        allow delete: if isVerified() && isValidId(userId) && isValidId(inviteId) && request.auth.uid == userId;
+      }
+
+      // Per-teacher daily AI quota usage persisted by backend proxy (owner read/write, admin read)
+      match /dailyAiQuotas/{dateKey} {
+        allow get: if isSignedIn() && isValidId(userId) && isValidDateKey(dateKey) && (request.auth.uid == userId || isAdmin());
+        allow list: if isSignedIn() && isValidId(userId) && (isAdmin() || (request.auth.uid == userId && resource.data.ownerId == request.auth.uid));
+        allow create: if isVerified()
+          && isValidId(userId)
+          && isValidDateKey(dateKey)
+          && request.auth.uid == userId
+          && isValidTeacherDailyAiQuota(incoming(), userId, dateKey);
+        allow update: if isVerified()
+          && isValidId(userId)
+          && isValidDateKey(dateKey)
+          && request.auth.uid == userId
+          && isValidTeacherDailyAiQuota(incoming(), userId, dateKey)
+          && incoming().ownerId == existing().ownerId
+          && incoming().dateKey == existing().dateKey
+          && incoming().diff(existing()).affectedKeys().hasOnly(['lessonsUsed', 'opsUsed', 'updatedAtIso']);
+        allow delete: if false;
+      }
+    }
+
+    // One-time verified colleague referral attribution (non-PII; redeemer creates once, referrer/admin can list by referrerCode)
+    match /referralRedemptions/{redeemerUid} {
+      allow get: if isSignedIn() && isValidId(redeemerUid) && (request.auth.uid == redeemerUid || isAdmin());
+      allow list: if isVerified() && (
+        isAdmin() ||
+        resource.data.redeemerUid == request.auth.uid ||
+        resource.data.referrerCode is string
+      );
+      allow create: if isVerified()
+        && isValidId(redeemerUid)
+        && request.auth.uid == redeemerUid
+        && isValidReferralRedemption(incoming(), redeemerUid)
+        && incoming().createdAt == request.time;
+      allow update: if false;
+      allow delete: if isAdmin() && isValidId(redeemerUid);
+    }
+
+    // Teacher private lesson projects (owner + active invited collaborators + full admin oversight)
+    match /projects/{projectId} {
+      allow get: if isSignedIn() && isValidId(projectId) && (
+        isAdmin() ||
+        resource.data.ownerId == request.auth.uid ||
+        isProjectCollaborator(resource.data)
+      );
+      allow list: if isSignedIn() && (
+        isAdmin() ||
+        resource.data.ownerId == request.auth.uid ||
+        isProjectCollaboratorList(resource.data)
+      );
+      allow create: if isVerified()
+        && isValidId(projectId)
+        && isValidLessonProject(incoming(), projectId)
+        && incoming().ownerId == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isVerified()
+        && isValidId(projectId)
+        && isValidLessonProject(incoming(), projectId)
+        && incoming().id == existing().id
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          isAdmin() ||
+          (
+            existing().ownerId == request.auth.uid
+            && (
+              // Action: Restore archived project
+              (existing().status == 'archived'
+                && incoming().status == 'ready'
+                && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])) ||
+              // Action: Archive project
+              (existing().status != 'archived'
+                && incoming().status == 'archived'
+                && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])) ||
+              // Action: Update lesson content, analysis, design, folder, schedule, sharing, or collaboration state (non-archived only)
+              (existing().status != 'archived'
+                && incoming().diff(existing()).affectedKeys().hasOnly([
+                  'title', 'subject', 'stage', 'grade', 'semester', 'durationMinutes',
+                  'studentLevel', 'language', 'lessonType', 'requestedSlides',
+                  'interactivityLevel', 'teachingStyle', 'status', 'folderId', 'scheduledSession', 'sourceFile',
+                  'analysis', 'lessonPlan', 'interactiveLesson', 'presentation',
+                  'electronicCompetition', 'educationalGame', 'educationalReel', 'questionBank', 'designConfig', 'qualityAudit', 'isShared',
+                  'shareToken', 'collaborationEnabled', 'collabToken', 'collaboratorUids', 'collaborators', 'lastEditedBy',
+                  'revisionCount', 'updatedAt'
+                ]))
+            )
+          ) ||
+          // Action: Active collaborator co-edits lesson content in real time (cannot modify ownership, status, sharing, or collab access controls)
+          (
+            isProjectCollaborator(existing())
+            && existing().status != 'archived'
+            && incoming().status == existing().status
+            && incoming().isShared == existing().isShared
+            && incoming().collaborationEnabled == existing().collaborationEnabled
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'title', 'subject', 'stage', 'grade', 'semester', 'durationMinutes',
+              'studentLevel', 'language', 'lessonType', 'requestedSlides',
+              'interactivityLevel', 'teachingStyle', 'scheduledSession',
+              'analysis', 'lessonPlan', 'interactiveLesson', 'presentation',
+              'electronicCompetition', 'educationalGame', 'educationalReel', 'questionBank',
+              'designConfig', 'qualityAudit', 'revisionCount', 'lastEditedBy', 'updatedAt'
+            ])
+          ) ||
+          // Action: Verified colleague self-joins via atomic cryptographic collabToken claim
+          (
+            existing().status != 'archived'
+            && ('collaborationEnabled' in existing()) && existing().collaborationEnabled == true
+            && ('collabToken' in existing()) && existing().collabToken is string && existing().collabToken.size() >= 16
+            && existing().ownerId != request.auth.uid
+            && incoming().diff(existing()).affectedKeys().hasOnly(['collaboratorUids', 'collaborators', 'updatedAt'])
+            && ('collaboratorUids' in incoming()) && request.auth.uid in incoming().collaboratorUids
+            && (
+              !('collaboratorUids' in existing())
+              || (incoming().collaboratorUids.hasAll(existing().collaboratorUids)
+                  && incoming().collaboratorUids.size() <= existing().collaboratorUids.size() + 1)
+            )
+            && ('collaborators' in incoming())
+            && (
+              !('collaborators' in existing())
+                ? incoming().collaborators.keys().hasOnly([request.auth.uid])
+                : incoming().collaborators.diff(existing().collaborators).affectedKeys().hasOnly([request.auth.uid])
+            )
+            && existsAfter(/databases/$(database)/documents/collabInvites/$(existing().collabToken)/claims/$(request.auth.uid))
+          ) ||
+          // Action: Active collaborator voluntarily leaves collaboration
+          (
+            isProjectCollaborator(existing())
+            && existing().ownerId != request.auth.uid
+            && incoming().diff(existing()).affectedKeys().hasOnly(['collaboratorUids', 'collaborators', 'updatedAt'])
+            && ('collaboratorUids' in incoming()) && !(request.auth.uid in incoming().collaboratorUids)
+            && existing().collaboratorUids.hasAll(incoming().collaboratorUids)
+            && (
+              !('collaborators' in existing())
+              || incoming().collaborators.diff(existing().collaborators).affectedKeys().hasOnly([request.auth.uid])
+            )
+          )
+        );
+      allow delete: if isVerified() && isValidId(projectId) && (existing().ownerId == request.auth.uid || isAdmin());
+
+      // Revisions subcollection: Master Gate verifies parent project ownership
+      match /revisions/{revisionId} {
+        allow get: if isSignedIn()
+          && isValidId(projectId)
+          && isValidId(revisionId)
+          && (
+            get(/databases/$(database)/documents/projects/$(projectId)).data.ownerId == request.auth.uid ||
+            isAdmin()
+          );
+        allow list: if isSignedIn() && (isAdmin() || resource.data.ownerId == request.auth.uid);
+        allow create: if isVerified()
+          && isValidId(projectId)
+          && isValidId(revisionId)
+          && isValidProjectRevision(incoming(), projectId)
+          && incoming().createdAt == request.time
+          && exists(/databases/$(database)/documents/projects/$(projectId))
+          && get(/databases/$(database)/documents/projects/$(projectId)).data.ownerId == request.auth.uid;
+        allow update: if false;
+        allow delete: if isVerified()
+          && isValidId(projectId)
+          && isValidId(revisionId)
+          && (
+            (exists(/databases/$(database)/documents/projects/$(projectId))
+              && get(/databases/$(database)/documents/projects/$(projectId)).data.ownerId == request.auth.uid) ||
+            isAdmin()
+          );
+      }
+
+      // Project Storage Assets index: Master Gate verifies parent project ownership + path confinement
+      match /assets/{assetId} {
+        allow get: if isSignedIn()
+          && isValidId(projectId)
+          && isValidId(assetId)
+          && (
+            get(/databases/$(database)/documents/projects/$(projectId)).data.ownerId == request.auth.uid ||
+            isAdmin()
+          );
+        allow list: if isSignedIn() && (isAdmin() || resource.data.ownerId == request.auth.uid);
+        allow create: if isVerified()
+          && isValidId(projectId)
+          && isValidId(assetId)
+          && isValidProjectAsset(incoming(), projectId)
+          && incoming().createdAt == request.time
+          && exists(/databases/$(database)/documents/projects/$(projectId))
+          && get(/databases/$(database)/documents/projects/$(projectId)).data.ownerId == request.auth.uid;
+        allow update: if false;
+        allow delete: if isVerified()
+          && isValidId(projectId)
+          && isValidId(assetId)
+          && (
+            (exists(/databases/$(database)/documents/projects/$(projectId))
+              && get(/databases/$(database)/documents/projects/$(projectId)).data.ownerId == request.auth.uid) ||
+            isAdmin()
+          );
+      }
+
+      // Real-time collaborator presence subcollection: Master Gate verifies owner or active collaborator membership
+      match /presence/{memberUid} {
+        allow get: if isSignedIn()
+          && isValidId(projectId)
+          && isValidId(memberUid)
+          && (
+            isAdmin() ||
+            get(/databases/$(database)/documents/projects/$(projectId)).data.ownerId == request.auth.uid ||
+            isProjectCollaborator(get(/databases/$(database)/documents/projects/$(projectId)).data)
+          );
+        allow list: if isSignedIn()
+          && isValidId(projectId)
+          && (
+            isAdmin() ||
+            get(/databases/$(database)/documents/projects/$(projectId)).data.ownerId == request.auth.uid ||
+            isProjectCollaborator(get(/databases/$(database)/documents/projects/$(projectId)).data)
+          );
+        allow create: if isVerified()
+          && isValidId(projectId)
+          && isValidId(memberUid)
+          && memberUid == request.auth.uid
+          && isValidProjectPresence(incoming(), projectId, memberUid)
+          && incoming().updatedAt == request.time
+          && exists(/databases/$(database)/documents/projects/$(projectId))
+          && (
+            get(/databases/$(database)/documents/projects/$(projectId)).data.ownerId == request.auth.uid ||
+            isProjectCollaborator(get(/databases/$(database)/documents/projects/$(projectId)).data)
+          );
+        allow update: if isVerified()
+          && isValidId(projectId)
+          && isValidId(memberUid)
+          && memberUid == request.auth.uid
+          && isValidProjectPresence(incoming(), projectId, memberUid)
+          && incoming().uid == existing().uid
+          && incoming().projectId == existing().projectId
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'activeTab', 'isOwner', 'updatedAt'])
+          && exists(/databases/$(database)/documents/projects/$(projectId))
+          && (
+            get(/databases/$(database)/documents/projects/$(projectId)).data.ownerId == request.auth.uid ||
+            isProjectCollaborator(get(/databases/$(database)/documents/projects/$(projectId)).data)
+          );
+        allow delete: if isVerified()
+          && isValidId(projectId)
+          && isValidId(memberUid)
+          && (
+            memberUid == request.auth.uid ||
+            isAdmin() ||
+            (exists(/databases/$(database)/documents/projects/$(projectId))
+              && get(/databases/$(database)/documents/projects/$(projectId)).data.ownerId == request.auth.uid)
+          );
+      }
+    }
+
+    // Private real-time collaboration invites: single-document get by exact cryptographic token; list strictly forbidden
+    match /collabInvites/{collabToken} {
+      allow get: if isSignedIn() && isValidId(collabToken);
+      allow list: if false;
+      allow create: if isVerified()
+        && isValidId(collabToken)
+        && isValidCollabInvite(incoming(), collabToken)
+        && incoming().ownerId == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && exists(/databases/$(database)/documents/projects/$(incoming().projectId))
+        && get(/databases/$(database)/documents/projects/$(incoming().projectId)).data.ownerId == request.auth.uid;
+      allow update: if isVerified()
+        && isValidId(collabToken)
+        && isValidCollabInvite(incoming(), collabToken)
+        && incoming().token == existing().token
+        && incoming().projectId == existing().projectId
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          isAdmin() ||
+          (
+            existing().ownerId == request.auth.uid
+            && incoming().diff(existing()).affectedKeys().hasOnly(['ownerName', 'lessonTitle', 'subject', 'active', 'updatedAt'])
+          )
+        );
+      allow delete: if isVerified() && isValidId(collabToken) && (existing().ownerId == request.auth.uid || isAdmin());
+
+      // Atomic claim records written by verified colleagues who possess the secret collabToken
+      match /claims/{claimUid} {
+        allow get: if isSignedIn()
+          && isValidId(collabToken)
+          && isValidId(claimUid)
+          && (
+            claimUid == request.auth.uid ||
+            isAdmin() ||
+            (exists(/databases/$(database)/documents/collabInvites/$(collabToken))
+              && get(/databases/$(database)/documents/collabInvites/$(collabToken)).data.ownerId == request.auth.uid)
+          );
+        allow list: if false;
+        allow create: if isVerified()
+          && isValidId(collabToken)
+          && isValidId(claimUid)
+          && claimUid == request.auth.uid
+          && isValidCollabInviteClaim(incoming(), claimUid)
+          && incoming().createdAt == request.time
+          && exists(/databases/$(database)/documents/collabInvites/$(collabToken))
+          && get(/databases/$(database)/documents/collabInvites/$(collabToken)).data.active == true
+          && incoming().projectId == get(/databases/$(database)/documents/collabInvites/$(collabToken)).data.projectId;
+        allow update: if isVerified()
+          && isValidId(collabToken)
+          && isValidId(claimUid)
+          && claimUid == request.auth.uid
+          && isValidCollabInviteClaim(incoming(), claimUid)
+          && incoming().uid == existing().uid
+          && incoming().projectId == existing().projectId
+          && incoming().createdAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'createdAt'])
+          && exists(/databases/$(database)/documents/collabInvites/$(collabToken))
+          && get(/databases/$(database)/documents/collabInvites/$(collabToken)).data.active == true;
+        allow delete: if isVerified()
+          && isValidId(collabToken)
+          && isValidId(claimUid)
+          && (
+            claimUid == request.auth.uid ||
+            isAdmin() ||
+            (exists(/databases/$(database)/documents/collabInvites/$(collabToken))
+              && get(/databases/$(database)/documents/collabInvites/$(collabToken)).data.ownerId == request.auth.uid)
+          );
+      }
+    }
+
+    // Opt-in shared projects: single-document get by unguessable token; list strictly forbidden
+    match /sharedProjects/{shareToken} {
+      allow get: if isValidId(shareToken);
+      allow list: if false;
+      allow create: if isVerified()
+        && isValidId(shareToken)
+        && isValidSharedProject(incoming(), shareToken)
+        && incoming().ownerId == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && exists(/databases/$(database)/documents/projects/$(incoming().projectId))
+        && get(/databases/$(database)/documents/projects/$(incoming().projectId)).data.ownerId == request.auth.uid;
+      allow update: if isVerified()
+        && isValidId(shareToken)
+        && isValidSharedProject(incoming(), shareToken)
+        && incoming().shareToken == existing().shareToken
+        && incoming().projectId == existing().projectId
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          isAdmin() ||
+          (
+            existing().ownerId == request.auth.uid
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'teacherDisplayName', 'title', 'subject', 'grade', 'language',
+              'lessonPlan', 'interactiveLesson', 'presentation', 'electronicCompetition', 'educationalGame', 'educationalReel', 'designConfig', 'updatedAt'
+            ])
+          )
+        );
+      allow delete: if isVerified() && isValidId(shareToken) && (existing().ownerId == request.auth.uid || isAdmin());
+
+      // Student score submissions for shared interactive games & competitions
+      match /submissions/{submissionId} {
+        allow get: if isSignedIn()
+          && isValidId(shareToken)
+          && isValidId(submissionId)
+          && (
+            get(/databases/$(database)/documents/sharedProjects/$(shareToken)).data.ownerId == request.auth.uid ||
+            isAdmin()
+          );
+        allow list: if isSignedIn()
+          && isValidId(shareToken)
+          && (
+            get(/databases/$(database)/documents/sharedProjects/$(shareToken)).data.ownerId == request.auth.uid ||
+            isAdmin()
+          );
+        allow create: if isValidId(shareToken)
+          && isValidId(submissionId)
+          && isValidSharedSubmission(incoming(), shareToken)
+          && incoming().createdAt == request.time
+          && exists(/databases/$(database)/documents/sharedProjects/$(shareToken))
+          && incoming().projectId == get(/databases/$(database)/documents/sharedProjects/$(shareToken)).data.projectId;
+        allow update: if false;
+        allow delete: if isVerified()
+          && isValidId(shareToken)
+          && isValidId(submissionId)
+          && (
+            (exists(/databases/$(database)/documents/sharedProjects/$(shareToken))
+              && get(/databases/$(database)/documents/sharedProjects/$(shareToken)).data.ownerId == request.auth.uid) ||
+            isAdmin()
+          );
+      }
+    }
+
+    // Admin-sent platform updates & private messages to participating teachers (zero recipient PII; admin create/delete; targeted teacher reads)
+    match /teacherMessages/{messageId} {
+      allow get: if isSignedIn()
+        && isValidId(messageId)
+        && (
+          isAdmin() ||
+          (
+            resource.data.showInApp == true &&
+            (
+              resource.data.audienceType == 'all' ||
+              request.auth.uid in resource.data.recipientUids
+            )
+          )
+        );
+      allow list: if isSignedIn()
+        && (
+          isAdmin() ||
+          (
+            resource.data.showInApp == true &&
+            (
+              resource.data.audienceType == 'all' ||
+              request.auth.uid in resource.data.recipientUids
+            )
+          )
+        );
+      allow create: if isAdmin()
+        && isValidId(messageId)
+        && isValidTeacherMessage(incoming(), messageId)
+        && incoming().createdAt == request.time;
+      allow update: if false;
+      allow delete: if isAdmin() && isValidId(messageId);
+    }
+
+    // In-app group messages shared among verified participating teachers & admins (zero PII; verified create, author/admin delete, admin-only pin)
+    match /groupMessages/{messageId} {
+      allow get: if isSignedIn()
+        && isValidId(messageId)
+        && (isAdmin() || resource.data.visibility == 'teachers');
+      allow list: if isSignedIn()
+        && (isAdmin() || resource.data.visibility == 'teachers');
+      allow create: if isVerified()
+        && isValidId(messageId)
+        && isValidGroupMessage(incoming(), messageId)
+        && incoming().senderUid == request.auth.uid
+        && incoming().createdAt == request.time
+        && (
+          isAdmin() ||
+          (incoming().senderRole == 'teacher' && incoming().pinned == false)
+        );
+      allow update: if isAdmin()
+        && isValidId(messageId)
+        && isValidGroupMessage(incoming(), messageId)
+        && incoming().id == existing().id
+        && incoming().senderUid == existing().senderUid
+        && incoming().createdAt == existing().createdAt
+        && incoming().diff(existing()).affectedKeys().hasOnly(['pinned']);
+      allow delete: if isVerified()
+        && isValidId(messageId)
+        && (existing().senderUid == request.auth.uid || isAdmin());
+    }
+
+    // Real-time online presence per signed-in user (strictly PII-isolated: owner or verified admin only)
+    match /sitePresence/{userId} {
+      allow get: if isVerified() && isValidId(userId) && (request.auth.uid == userId || isAdmin());
+      allow list: if isAdmin();
+      allow create: if isVerified()
+        && isValidId(userId)
+        && request.auth.uid == userId
+        && isValidSitePresence(incoming(), userId)
+        && request.auth.token.email != null
+        && incoming().email.lower() == request.auth.token.email.lower()
+        && (isAdmin() || incoming().role == 'teacher')
+        && incoming().lastSeenAt == request.time;
+      allow update: if isVerified()
+        && isValidId(userId)
+        && request.auth.uid == userId
+        && isValidSitePresence(incoming(), userId)
+        && incoming().uid == existing().uid
+        && request.auth.token.email != null
+        && incoming().email.lower() == request.auth.token.email.lower()
+        && (isAdmin() || incoming().role == 'teacher')
+        && incoming().lastSeenAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'email', 'displayName', 'role', 'schoolName',
+          'currentSection', 'activeLessonTitle', 'status', 'lastSeenAt'
+        ]);
+      allow delete: if isVerified() && isValidId(userId) && (request.auth.uid == userId || isAdmin());
+    }
+
+    // Non-PII showcase of recent teacher-produced lessons so teachers can discover and preview the latest 3 lessons
+    match /recentLessons/{projectId} {
+      allow get: if isSignedIn()
+        && isValidId(projectId)
+        && (isAdmin() || resource.data.visibility == 'teachers');
+      allow list: if isSignedIn()
+        && (isAdmin() || resource.data.visibility == 'teachers');
+      allow create: if isVerified()
+        && isValidId(projectId)
+        && isValidRecentLesson(incoming(), projectId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && exists(/databases/$(database)/documents/projects/$(projectId))
+        && (
+          isAdmin() ||
+          (incoming().ownerId == request.auth.uid
+            && get(/databases/$(database)/documents/projects/$(projectId)).data.ownerId == request.auth.uid)
+        );
+      allow update: if isVerified()
+        && isValidId(projectId)
+        && isValidRecentLesson(incoming(), projectId)
+        && incoming().id == existing().id
+        && incoming().projectId == existing().projectId
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          isAdmin() ||
+          (
+            existing().ownerId == request.auth.uid
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'authorName', 'schoolName', 'title', 'subject', 'stage', 'grade', 'semester',
+              'durationMinutes', 'language', 'slidesCount', 'questionsCount',
+              'hasInteractive', 'hasCompetition', 'hasGame',
+              'lessonPlan', 'interactiveLesson', 'presentation', 'electronicCompetition',
+              'educationalGame', 'educationalReel', 'questionBank', 'designConfig', 'updatedAt'
+            ])
+          )
+        );
+      allow delete: if isVerified()
+        && isValidId(projectId)
+        && (existing().ownerId == request.auth.uid || isAdmin());
+    }
+
+    // On-demand full sanitized preview payloads for community showcase lessons (single-doc get only; list strictly forbidden)
+    match /recentLessonDetails/{projectId} {
+      allow get: if isSignedIn()
+        && isValidId(projectId)
+        && (isAdmin() || resource.data.visibility == 'teachers');
+      allow list: if false;
+      allow create: if isVerified()
+        && isValidId(projectId)
+        && isValidRecentLesson(incoming(), projectId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && exists(/databases/$(database)/documents/projects/$(projectId))
+        && (
+          isAdmin() ||
+          (incoming().ownerId == request.auth.uid
+            && get(/databases/$(database)/documents/projects/$(projectId)).data.ownerId == request.auth.uid)
+        );
+      allow update: if isVerified()
+        && isValidId(projectId)
+        && isValidRecentLesson(incoming(), projectId)
+        && incoming().id == existing().id
+        && incoming().projectId == existing().projectId
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          isAdmin() ||
+          (
+            existing().ownerId == request.auth.uid
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'authorName', 'schoolName', 'title', 'subject', 'stage', 'grade', 'semester',
+              'durationMinutes', 'language', 'slidesCount', 'questionsCount',
+              'hasInteractive', 'hasCompetition', 'hasGame',
+              'lessonPlan', 'interactiveLesson', 'presentation', 'electronicCompetition',
+              'educationalGame', 'educationalReel', 'questionBank', 'designConfig', 'updatedAt'
+            ])
+          )
+        );
+      allow delete: if isVerified()
+        && isValidId(projectId)
+        && (existing().ownerId == request.auth.uid || isAdmin());
+    }
+  }
+}

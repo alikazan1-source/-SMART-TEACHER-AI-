@@ -1,0 +1,6 @@
+{
+  "name": "المعلّم الذكي – SMART TEACHER AI",
+  "description": "منصة تعليمية مدعومة بالذكاء الاصطناعي لتحويل ملفات الدروس إلى خطط تربوية مفصلة، دروس تفاعلية، عروض PowerPoint أصلية، وبنوك أسئلة مع مكتبة سحابية آمنة ودعم PWA.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

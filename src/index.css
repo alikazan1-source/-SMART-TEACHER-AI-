@@ -1,0 +1,478 @@
+@import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
+
+@layer base {
+  :root {
+    --brand-primary: #0B1F3A;
+    --brand-primary-hover: #14325B;
+    --brand-primary-soft: #173A66;
+    --brand-accent: #D8BA75;
+    --brand-accent-strong: #9E782B;
+    --brand-accent-soft: #FAF5E8;
+    --navy-950: #071529;
+    --navy-900: #0B1F3A;
+    --navy-800: #132C4E;
+    --navy-700: #1E3F6B;
+    --gold-600: #9E782B;
+    --gold-500: #C6A253;
+    --gold-400: #D8BA75;
+    --gold-100: #FAF5E8;
+    --canvas: #F4F6FA;
+    --surface: #FFFFFF;
+    --surface-muted: #EEF2F7;
+    --ink: #0F233F;
+    --ink-muted: #52647C;
+    --hairline: #E4E9F1;
+    --app-font-body-ar: 'Tajawal', 'Cairo', system-ui, sans-serif;
+    --app-font-heading-ar: 'Cairo', 'Tajawal', system-ui, sans-serif;
+    --app-font-body-en: 'Plus Jakarta Sans', system-ui, sans-serif;
+    --lesson-reader-scale: 1;
+  }
+
+  .dark {
+    --canvas: #0A101D;
+    --surface: #111A2C;
+    --surface-muted: #18243A;
+    --ink: #F1F5F9;
+    --ink-muted: #94A3B8;
+    --hairline: #1E2C44;
+  }
+
+  html {
+    background-color: var(--canvas);
+    color: var(--ink);
+    overflow-x: clip;
+    max-width: 100%;
+    -webkit-text-size-adjust: 100%;
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+    text-rendering: optimizeLegibility;
+    scroll-behavior: smooth;
+  }
+
+  body {
+    background-color: var(--canvas);
+    color: var(--ink);
+    overflow-x: clip;
+    max-width: 100%;
+    overscroll-behavior-y: none;
+    line-height: 1.65;
+  }
+
+  /* Refined, calm scrollbars on desktop */
+  ::-webkit-scrollbar {
+    width: 7px;
+    height: 7px;
+  }
+
+  ::-webkit-scrollbar-track {
+    background: transparent;
+  }
+
+  ::-webkit-scrollbar-thumb {
+    background: rgba(100, 116, 139, 0.28);
+    border-radius: 9999px;
+  }
+
+  ::-webkit-scrollbar-thumb:hover {
+    background: rgba(100, 116, 139, 0.45);
+  }
+
+  button,
+  a,
+  select,
+  input,
+  textarea,
+  [role="button"] {
+    touch-action: manipulation;
+    -webkit-tap-highlight-color: transparent;
+  }
+
+  button:focus-visible,
+  a:focus-visible,
+  select:focus-visible,
+  input:focus-visible,
+  textarea:focus-visible,
+  [role="button"]:focus-visible {
+    outline: 2px solid rgba(198, 162, 83, 0.7);
+    outline-offset: 2px;
+  }
+
+  /* Prevent iOS Safari auto-zoom when focusing form inputs on narrow touchscreens */
+  @media (max-width: 639px) {
+    input:not([type="checkbox"]):not([type="radio"]):not([type="range"]),
+    select,
+    textarea {
+      font-size: 16px;
+    }
+  }
+
+  html[dir="rtl"] body {
+    font-family: var(--app-font-body-ar);
+  }
+
+  html[dir="rtl"] h1,
+  html[dir="rtl"] h2,
+  html[dir="rtl"] h3,
+  html[dir="rtl"] h4 {
+    font-family: var(--app-font-heading-ar);
+    text-wrap: balance;
+    letter-spacing: -0.01em;
+  }
+
+  html[dir="ltr"] body {
+    font-family: var(--app-font-body-en);
+  }
+
+  html[dir="ltr"] h1,
+  html[dir="ltr"] h2,
+  html[dir="ltr"] h3,
+  html[dir="ltr"] h4 {
+    font-family: var(--app-font-body-en);
+    text-wrap: balance;
+    letter-spacing: -0.015em;
+  }
+
+  .dark input:not([type="checkbox"]):not([type="radio"]):not([type="range"]),
+  .dark select,
+  .dark textarea {
+    background-color: #0D1626;
+    border-color: #26354F;
+    color: #F1F5F9;
+  }
+
+  .dark input::placeholder,
+  .dark textarea::placeholder {
+    color: #64748B;
+  }
+
+  .font-mono-num {
+    font-family: 'IBM Plex Mono', monospace;
+    font-variant-numeric: tabular-nums;
+  }
+
+  .app-surface-card {
+    background-color: var(--surface);
+    border: 1px solid var(--hairline);
+    box-shadow: 0 1px 2px rgba(11, 31, 58, 0.03), 0 4px 16px -8px rgba(11, 31, 58, 0.05);
+  }
+
+  .dark .app-surface-card {
+    box-shadow: 0 1px 2px rgba(0, 0, 0, 0.25), 0 8px 24px -12px rgba(0, 0, 0, 0.35);
+  }
+}
+
+/* Lesson Reader Typography Scale: smoothly scales lesson reading surfaces without distorting app navigation */
+html[data-reader-scaled="true"] .lesson-reading-surface p,
+html[data-reader-scaled="true"] .lesson-reading-surface li,
+html[data-reader-scaled="true"] .lesson-reading-surface td,
+html[data-reader-scaled="true"] .lesson-reading-surface th,
+html[data-reader-scaled="true"] .lesson-reading-surface dd,
+html[data-reader-scaled="true"] .lesson-reading-surface blockquote {
+  font-size: calc(0.9375rem * var(--lesson-reader-scale));
+  line-height: calc(1.72 + (var(--lesson-reader-scale) - 1) * 0.25);
+}
+
+html[data-reader-scaled="true"] .lesson-reading-surface h2 {
+  font-size: calc(1.25rem * var(--lesson-reader-scale));
+  line-height: 1.45;
+}
+
+html[data-reader-scaled="true"] .lesson-reading-surface h3,
+html[data-reader-scaled="true"] .lesson-reading-surface h4 {
+  font-size: calc(1.0625rem * var(--lesson-reader-scale));
+  line-height: 1.5;
+}
+
+/* Comfortable Reading Mode: enlarged font sizing & generous line spacing across all lesson texts */
+.lesson-reading-surface p,
+.lesson-reading-surface li,
+.lesson-reading-surface td,
+.lesson-reading-surface th,
+.lesson-reading-surface dd,
+.lesson-reading-surface blockquote,
+.lesson-reading-surface textarea {
+  transition: font-size 180ms ease, line-height 180ms ease;
+}
+
+html.comfortable-reading .lesson-reading-surface p:not(button p),
+html.comfortable-reading .lesson-reading-surface li,
+html.comfortable-reading .lesson-reading-surface td,
+html.comfortable-reading .lesson-reading-surface th,
+html.comfortable-reading .lesson-reading-surface dd,
+html.comfortable-reading .lesson-reading-surface blockquote,
+html.comfortable-reading .lesson-reading-surface textarea {
+  font-size: calc(1.0625rem * var(--lesson-reader-scale)) !important;
+  line-height: 2.08 !important;
+  letter-spacing: 0.006em;
+}
+
+html.comfortable-reading .lesson-reading-surface p + p,
+html.comfortable-reading .lesson-reading-surface li + li {
+  margin-top: 0.55rem;
+}
+
+html.comfortable-reading .lesson-reading-surface h1 {
+  font-size: calc(1.75rem * var(--lesson-reader-scale)) !important;
+  line-height: 1.5 !important;
+}
+
+html.comfortable-reading .lesson-reading-surface h2 {
+  font-size: calc(1.425rem * var(--lesson-reader-scale)) !important;
+  line-height: 1.55 !important;
+}
+
+html.comfortable-reading .lesson-reading-surface h3 {
+  font-size: calc(1.2rem * var(--lesson-reader-scale)) !important;
+  line-height: 1.62 !important;
+}
+
+html.comfortable-reading .lesson-reading-surface h4 {
+  font-size: calc(1.1rem * var(--lesson-reader-scale)) !important;
+  line-height: 1.65 !important;
+}
+
+html.comfortable-reading .lesson-reading-surface .no-print p,
+html.comfortable-reading .lesson-reading-surface .lesson-module-tile span {
+  font-size: revert !important;
+  line-height: revert !important;
+}
+
+/* Smooth Lesson Module Card Motion System (compositor-friendly lift, layered shadow scaling & subtle micro-animations) */
+@keyframes moduleCardFadeSlideIn {
+  from {
+    opacity: 0;
+    transform: translateY(10px) scale(0.985);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+.lesson-module-card {
+  will-change: transform, box-shadow;
+  box-shadow:
+    0 1px 2px rgba(11, 31, 58, 0.04),
+    0 4px 12px -6px rgba(11, 31, 58, 0.06);
+  transition:
+    transform 280ms cubic-bezier(0.22, 1, 0.36, 1),
+    box-shadow 300ms cubic-bezier(0.22, 1, 0.36, 1),
+    border-color 220ms ease-out,
+    background-color 220ms ease-out;
+}
+
+.dark .lesson-module-card {
+  box-shadow:
+    0 1px 2px rgba(0, 0, 0, 0.28),
+    0 6px 16px -8px rgba(0, 0, 0, 0.36);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .lesson-module-card:hover {
+    transform: translateY(-4px) scale(1.014);
+    box-shadow:
+      0 2px 4px -1px rgba(11, 31, 58, 0.05),
+      0 12px 24px -8px rgba(11, 31, 58, 0.12),
+      0 24px 44px -16px rgba(11, 31, 58, 0.10);
+  }
+
+  .dark .lesson-module-card:hover {
+    box-shadow:
+      0 2px 6px -1px rgba(0, 0, 0, 0.38),
+      0 14px 28px -8px rgba(0, 0, 0, 0.50),
+      0 26px 48px -14px rgba(0, 0, 0, 0.42),
+      inset 0 1px 0 rgba(255, 255, 255, 0.06);
+  }
+}
+
+.lesson-module-card:focus-visible {
+  transform: translateY(-3px) scale(1.01);
+  box-shadow:
+    0 2px 4px -1px rgba(11, 31, 58, 0.05),
+    0 12px 24px -8px rgba(11, 31, 58, 0.12),
+    0 20px 36px -14px rgba(11, 31, 58, 0.09);
+}
+
+.lesson-module-card:active {
+  transform: translateY(-1px) scale(0.988);
+  transition-duration: 120ms;
+  box-shadow:
+    0 2px 5px -1px rgba(11, 31, 58, 0.08),
+    0 6px 14px -6px rgba(11, 31, 58, 0.09);
+}
+
+.dark .lesson-module-card:active {
+  box-shadow:
+    0 2px 6px -1px rgba(0, 0, 0, 0.34),
+    0 6px 14px -6px rgba(0, 0, 0, 0.40);
+}
+
+/* Subtle diagonal glass sheen sweeping smoothly across hovered module cards */
+.lesson-module-sheen {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  background: linear-gradient(
+    112deg,
+    transparent 24%,
+    rgba(255, 255, 255, 0.45) 48%,
+    rgba(216, 186, 117, 0.14) 54%,
+    transparent 74%
+  );
+  opacity: 0;
+  transform: translateX(-65%);
+  transition:
+    transform 620ms cubic-bezier(0.22, 1, 0.36, 1),
+    opacity 260ms ease-out;
+}
+
+.dark .lesson-module-sheen {
+  background: linear-gradient(
+    112deg,
+    transparent 24%,
+    rgba(255, 255, 255, 0.07) 48%,
+    rgba(216, 186, 117, 0.09) 54%,
+    transparent 74%
+  );
+}
+
+html[dir="rtl"] .lesson-module-sheen {
+  transform: translateX(65%);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .group:hover .lesson-module-sheen {
+    opacity: 1;
+    transform: translateX(65%);
+  }
+
+  html[dir="rtl"] .group:hover .lesson-module-sheen {
+    transform: translateX(-65%);
+  }
+}
+
+/* Smooth icon badge micro-lift + shadow scaling on card hover */
+.lesson-module-icon {
+  transition:
+    transform 280ms cubic-bezier(0.22, 1, 0.36, 1),
+    box-shadow 280ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .group:hover .lesson-module-icon {
+    transform: translateY(-2px) scale(1.08) rotate(-3deg);
+    box-shadow: 0 8px 18px -6px rgba(11, 31, 58, 0.16);
+  }
+
+  html[dir="rtl"] .group:hover .lesson-module-icon {
+    transform: translateY(-2px) scale(1.08) rotate(3deg);
+  }
+
+  .dark .group:hover .lesson-module-icon {
+    box-shadow: 0 10px 20px -6px rgba(0, 0, 0, 0.45);
+  }
+}
+
+.group:active .lesson-module-icon {
+  transform: scale(0.96);
+  transition-duration: 120ms;
+}
+
+/* Directional CTA arrow micro-glide */
+.lesson-module-cta-arrow {
+  transition: transform 240ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .group:hover .lesson-module-cta-arrow {
+    transform: translateX(4px);
+  }
+
+  html[dir="rtl"] .group:hover .lesson-module-cta-arrow {
+    transform: translateX(-4px);
+  }
+}
+
+.lesson-module-tile {
+  will-change: transform, box-shadow;
+  transition:
+    transform 220ms cubic-bezier(0.22, 1, 0.36, 1),
+    box-shadow 240ms cubic-bezier(0.22, 1, 0.36, 1),
+    border-color 180ms ease-out,
+    background-color 180ms ease-out;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .lesson-module-tile:hover {
+    transform: translateY(-2px) scale(1.018);
+    box-shadow:
+      0 10px 20px -10px rgba(11, 31, 58, 0.14),
+      0 3px 8px -4px rgba(11, 31, 58, 0.06);
+  }
+
+  .dark .lesson-module-tile:hover {
+    box-shadow:
+      0 12px 24px -10px rgba(0, 0, 0, 0.45),
+      0 4px 10px -4px rgba(0, 0, 0, 0.3);
+  }
+}
+
+.lesson-module-tile:active {
+  transform: translateY(0) scale(0.975);
+}
+
+/* Use backwards (not both) so the finished entrance animation never locks transform against :hover */
+.lesson-module-card-enter {
+  animation: moduleCardFadeSlideIn 300ms cubic-bezier(0.22, 1, 0.36, 1) backwards;
+}
+
+/* Mobile safe-area & horizontal strip utilities */
+.pb-safe {
+  padding-bottom: max(0.375rem, env(safe-area-inset-bottom));
+}
+
+.no-scrollbar {
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+}
+
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .lesson-module-card,
+  .lesson-module-card:hover,
+  .lesson-module-card:focus-visible,
+  .lesson-module-card:active,
+  .lesson-module-tile,
+  .lesson-module-tile:hover,
+  .lesson-module-tile:active,
+  .lesson-module-icon,
+  .lesson-module-cta-arrow {
+    transition: border-color 150ms ease, background-color 150ms ease !important;
+    transform: none !important;
+  }
+
+  .lesson-module-sheen {
+    display: none !important;
+  }
+
+  .lesson-module-card-enter {
+    animation: none !important;
+  }
+}
+
+@media print {
+  .no-print {
+    display: none !important;
+  }
+  body {
+    background: #ffffff !important;
+    color: #0b1f3a !important;
+  }
+  .print-break-inside-avoid {
+    break-inside: avoid;
+  }
+}

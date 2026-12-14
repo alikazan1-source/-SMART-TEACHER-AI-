@@ -1,0 +1,58 @@
+rules_version = '2';
+service firebase.storage {
+  match /b/{bucket}/o {
+    // Global default-deny safety net
+    match /{allPaths=**} {
+      allow read, write: if false;
+    }
+
+    function isVerifiedOwner(userId) {
+      return request.auth != null
+        && request.auth.uid == userId
+        && request.auth.token.email_verified == true;
+    }
+
+    function isValidSegment(seg) {
+      return seg is string && seg.size() >= 1 && seg.size() <= 160 && seg.matches('^[a-zA-Z0-9._\\-]+$');
+    }
+
+    function isAllowedLessonContentType(ct) {
+      return ct in [
+        'application/pdf',
+        'image/png',
+        'image/jpeg',
+        'image/webp',
+        'text/plain',
+        'text/markdown',
+        'text/html',
+        'application/vnd.openxmlformats-officedocument.presentationml.presentation',
+        'video/webm',
+        'video/mp4',
+        'video/quicktime'
+      ];
+    }
+
+    // Strict per-teacher private storage workspace:
+    // teachers/{userId}/projects/{projectId}/{folder}/{fileName}
+    match /teachers/{userId}/projects/{projectId}/{folder}/{fileName} {
+      allow read: if isVerifiedOwner(userId)
+        && isValidSegment(projectId)
+        && folder in ['sources', 'exports']
+        && isValidSegment(fileName);
+
+      allow create, update: if isVerifiedOwner(userId)
+        && isValidSegment(projectId)
+        && folder in ['sources', 'exports']
+        && isValidSegment(fileName)
+        && request.resource != null
+        && request.resource.size > 0
+        && request.resource.size <= 20 * 1024 * 1024
+        && isAllowedLessonContentType(request.resource.contentType);
+
+      allow delete: if isVerifiedOwner(userId)
+        && isValidSegment(projectId)
+        && folder in ['sources', 'exports']
+        && isValidSegment(fileName);
+    }
+  }
+}
