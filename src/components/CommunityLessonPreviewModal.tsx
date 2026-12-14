@@ -207,8 +207,11 @@ export const CommunityLessonPreviewModal: React.FC<CommunityLessonPreviewModalPr
             {canOpenInWorkspace && onOpenInWorkspace && (
               <button
                 type="button"
-                onClick={onOpenInWorkspace}
-                className="inline-flex items-center gap-1.5 px-3.5 py-2 min-h-[38px] rounded-lg bg-[#C6A253] text-[#0B1F3A] text-xs font-extrabold hover:bg-[#D8BA75] transition-colors whitespace-nowrap cursor-pointer"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onOpenInWorkspace();
+                }}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 min-h-[38px] rounded-lg bg-[#C6A253] text-[#0B1F3A] text-xs font-extrabold hover:bg-[#D8BA75] active:scale-[0.98] transition-all whitespace-nowrap cursor-pointer"
               >
                 <ExternalLink className="w-3.5 h-3.5" />
                 <span>{isRtl ? 'فتح في مساحة العمل' : 'Open in Workspace'}</span>

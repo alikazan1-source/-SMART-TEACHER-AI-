@@ -27,7 +27,22 @@ import {
   X,
   Zap,
 } from 'lucide-react';
-import type { AppLanguage, DesignConfig, LessonProject, NewProjectFormInput, SourceAnalysis } from '../types/lesson';
+import {
+  ALL_LESSON_OUTPUTS,
+  type AppLanguage,
+  type DesignConfig,
+  type LessonProject,
+  type NewProjectFormInput,
+  type RequestedLessonOutput,
+  type SourceAnalysis,
+} from '../types/lesson';
+import type { WorkspaceTab } from './ProjectWorkspace';
+import {
+  formatRequestedOutputsSummary,
+  LESSON_OUTPUT_OPTIONS,
+  resolveInitialTabForOutputs,
+} from '../utils/lessonOutputsHelper';
+import { LessonOutputsSelector } from './LessonOutputsSelector';
 import { DEFAULT_DESIGN_CONFIG, DESIGN_TEMPLATES } from '../data/templates';
 import {
   getAutoVaryTemplatesPreference,
@@ -84,8 +99,9 @@ interface NewProjectWizardProps {
   initialMode?: 'quick' | 'detailed';
   initialFiles?: File[];
   initialRawNotes?: string;
+  initialRequestedOutputs?: RequestedLessonOutput[];
   onClearTemplate?: () => void;
-  onProjectCreated: (project: LessonProject) => void;
+  onProjectCreated: (project: LessonProject, initialTab?: WorkspaceTab) => void;
   onCancel: () => void;
 }
 
@@ -620,6 +636,7 @@ export const NewProjectWizard: React.FC<NewProjectWizardProps> = ({
   initialMode = 'detailed',
   initialFiles,
   initialRawNotes,
+  initialRequestedOutputs,
   onClearTemplate,
   onProjectCreated,
   onCancel,
@@ -627,6 +644,11 @@ export const NewProjectWizard: React.FC<NewProjectWizardProps> = ({
   const isRtl = lang === 'ar';
   const [wizardMode, setWizardMode] = useState<'quick' | 'detailed'>(initialMode);
   const [step, setStep] = useState<'input' | 'review'>('input');
+  const [requestedOutputs, setRequestedOutputs] = useState<RequestedLessonOutput[]>(() =>
+    initialRequestedOutputs && initialRequestedOutputs.length > 0
+      ? initialRequestedOutputs
+      : [...ALL_LESSON_OUTPUTS]
+  );
   const [files, setFiles] = useState<File[]>(() => {
     if (!initialFiles || initialFiles.length === 0) return [];
     return initialFiles.filter((file) => isAllowedLessonFile(file) && file.size > 0 && file.size <= MAX_FILE_SIZE);
@@ -1878,15 +1900,17 @@ export const NewProjectWizard: React.FC<NewProjectWizardProps> = ({
     const controller = new AbortController();
     activeAbortRef.current = controller;
     setLoadingStage('generating');
+    const outputsSummary = formatRequestedOutputsSummary(requestedOutputs, lang);
     setLiveProgressMsg(
       isRtl
-        ? 'جارٍ بناء خطة التحضير والعرض التقديمي وبنك الأسئلة...'
-        : 'Building lesson plan, PowerPoint deck, and question bank...'
+        ? `جارٍ بناء: ${outputsSummary}...`
+        : `Building: ${outputsSummary}...`
     );
     try {
       const generated = await apiGeneratePackage(form, analysis, {
         signal: controller.signal,
         onProgress: handleAnalyzeProgress,
+        requestedOutputs,
       });
       if (controller.signal.aborted) return;
       const projectId = generateProjectId();
@@ -1924,21 +1948,26 @@ export const NewProjectWizard: React.FC<NewProjectWizardProps> = ({
               unreadablePages: [],
             },
         analysis,
-        lessonPlan: generated.lessonPlan?.officialPrepForm
+        ...(generated.lessonPlan
           ? {
-              ...generated.lessonPlan,
-              officialPrepForm: {
-                ...generated.lessonPlan.officialPrepForm,
-                date: getTodayLocalIsoDate(),
-              },
+              lessonPlan: generated.lessonPlan.officialPrepForm
+                ? {
+                    ...generated.lessonPlan,
+                    officialPrepForm: {
+                      ...generated.lessonPlan.officialPrepForm,
+                      date: getTodayLocalIsoDate(),
+                    },
+                  }
+                : generated.lessonPlan,
             }
-          : generated.lessonPlan,
-        interactiveLesson: generated.interactiveLesson,
-        presentation: generated.presentation,
-        questionBank: generated.questionBank,
-        electronicCompetition: generated.electronicCompetition,
+          : {}),
+        ...(generated.interactiveLesson ? { interactiveLesson: generated.interactiveLesson } : {}),
+        ...(generated.presentation ? { presentation: generated.presentation } : {}),
+        ...(generated.questionBank ? { questionBank: generated.questionBank } : {}),
+        ...(generated.electronicCompetition ? { electronicCompetition: generated.electronicCompetition } : {}),
+        ...(generated.educationalGame ? { educationalGame: generated.educationalGame } : {}),
         designConfig: selectedDesignConfig,
-        qualityAudit: generated.qualityAudit,
+        ...(generated.qualityAudit ? { qualityAudit: generated.qualityAudit } : {}),
         isShared: false,
         revisionCount: 1,
         createdAt: nowIso,
@@ -1951,7 +1980,7 @@ export const NewProjectWizard: React.FC<NewProjectWizardProps> = ({
       uploadSourceInBackground(userId, projectId, files[0]);
       void incrementAiUsageCount(userId, aiUsageCount).catch(() => {});
 
-      onProjectCreated(newProject);
+      onProjectCreated(newProject, resolveInitialTabForOutputs(requestedOutputs));
     } catch (err) {
       setError(formatWizardError(err, 'تعذر توليد الحزمة التعليمية.', 'Failed to generate lesson package.'));
     } finally {
@@ -2049,14 +2078,16 @@ export const NewProjectWizard: React.FC<NewProjectWizardProps> = ({
       setForm(resolvedForm);
 
       setLoadingStage('generating');
+      const quickOutputsSummary = formatRequestedOutputsSummary(requestedOutputs, lang);
       setLiveProgressMsg(
         isRtl
-          ? 'جارٍ بناء نموذج التحضير وعرض PowerPoint والأسئلة التفاعلية...'
-          : 'Building lesson plan, PowerPoint deck, and interactive questions...'
+          ? `جارٍ بناء: ${quickOutputsSummary}...`
+          : `Building: ${quickOutputsSummary}...`
       );
       const generated = await apiGeneratePackage(resolvedForm, inferredAnalysis, {
         signal: controller.signal,
         onProgress: handleAnalyzeProgress,
+        requestedOutputs,
       });
       if (controller.signal.aborted) return;
       const projectId = generateProjectId();
@@ -2094,21 +2125,26 @@ export const NewProjectWizard: React.FC<NewProjectWizardProps> = ({
               unreadablePages: [],
             },
         analysis: inferredAnalysis,
-        lessonPlan: generated.lessonPlan?.officialPrepForm
+        ...(generated.lessonPlan
           ? {
-              ...generated.lessonPlan,
-              officialPrepForm: {
-                ...generated.lessonPlan.officialPrepForm,
-                date: getTodayLocalIsoDate(),
-              },
+              lessonPlan: generated.lessonPlan.officialPrepForm
+                ? {
+                    ...generated.lessonPlan,
+                    officialPrepForm: {
+                      ...generated.lessonPlan.officialPrepForm,
+                      date: getTodayLocalIsoDate(),
+                    },
+                  }
+                : generated.lessonPlan,
             }
-          : generated.lessonPlan,
-        interactiveLesson: generated.interactiveLesson,
-        presentation: generated.presentation,
-        questionBank: generated.questionBank,
-        electronicCompetition: generated.electronicCompetition,
+          : {}),
+        ...(generated.interactiveLesson ? { interactiveLesson: generated.interactiveLesson } : {}),
+        ...(generated.presentation ? { presentation: generated.presentation } : {}),
+        ...(generated.questionBank ? { questionBank: generated.questionBank } : {}),
+        ...(generated.electronicCompetition ? { electronicCompetition: generated.electronicCompetition } : {}),
+        ...(generated.educationalGame ? { educationalGame: generated.educationalGame } : {}),
         designConfig: selectedDesignConfig,
-        qualityAudit: generated.qualityAudit,
+        ...(generated.qualityAudit ? { qualityAudit: generated.qualityAudit } : {}),
         isShared: false,
         revisionCount: 1,
         createdAt: nowIso,
@@ -2121,7 +2157,7 @@ export const NewProjectWizard: React.FC<NewProjectWizardProps> = ({
       uploadSourceInBackground(userId, projectId, preparedFiles[0]);
       void incrementAiUsageCount(userId, aiUsageCount).catch(() => {});
 
-      onProjectCreated(newProject);
+      onProjectCreated(newProject, resolveInitialTabForOutputs(requestedOutputs));
     } catch (err) {
       void connectivity.recheck();
       setError(formatWizardError(err, 'تعذر إتمام التحضير السريع للحصة.', 'Quick lesson generation failed.'));
@@ -2900,8 +2936,8 @@ export const NewProjectWizard: React.FC<NewProjectWizardProps> = ({
                         </p>
                         <p className="text-[11px] text-slate-600 dark:text-slate-300">
                           {isRtl
-                            ? 'الخطوة التالية: يقرأ الذكاء الاصطناعي ملفك ويولّد تلقائيًا الخطة المعتمدة + عرض PowerPoint + الدرس التفاعلي + المسابقة + بنك الأسئلة ثم يفتحها لك مباشرة.'
-                            : 'Next step: AI analyzes your file and generates the Official Plan, PowerPoint, Interactive Lesson, Competition, and Question Bank automatically.'}
+                            ? `الخطوة التالية: يقرأ الذكاء الاصطناعي ملفك ويولّد مباشرة: ${formatRequestedOutputsSummary(requestedOutputs, lang)}.`
+                            : `Next step: AI analyzes your file and builds: ${formatRequestedOutputsSummary(requestedOutputs, lang)}.`}
                         </p>
                       </div>
                     </div>
@@ -2919,31 +2955,16 @@ export const NewProjectWizard: React.FC<NewProjectWizardProps> = ({
                       ) : (
                         <>
                           <Sparkles className="w-4 h-4 text-[#D8BA75]" />
-                          <span>{isRtl ? 'تحويل الملف وتوليد الحصة الآن' : 'Convert & Generate Lesson Now'}</span>
+                          <span>{isRtl ? 'توليد العناصر المختارة الآن' : 'Generate Selected Outputs Now'}</span>
                         </>
                       )}
                     </button>
                   </div>
 
                   <div className="flex flex-wrap items-center gap-1.5 pt-2 border-t border-emerald-200/70 dark:border-emerald-800/50 text-[11px] font-semibold text-slate-700 dark:text-slate-200">
-                    {(isRtl
-                      ? [
-                          'خطة التحضير المعتمد',
-                          'عرض PowerPoint',
-                          'الدرس التفاعلي',
-                          'المسابقة الإلكترونية',
-                          'بنك الأسئلة',
-                        ]
-                      : [
-                          'Lesson Plan',
-                          'PowerPoint Deck',
-                          'Interactive Lesson',
-                          'Competition',
-                          'Question Bank',
-                        ]
-                    ).map((modLabel) => (
+                    {LESSON_OUTPUT_OPTIONS.filter((opt) => requestedOutputs.includes(opt.id)).map((opt) => (
                       <span
-                        key={modLabel}
+                        key={opt.id}
                         className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-white/85 dark:bg-slate-900/75 border border-emerald-200/80 dark:border-emerald-800/60"
                       >
                         {loadingStage !== 'idle' ? (
@@ -2951,7 +2972,7 @@ export const NewProjectWizard: React.FC<NewProjectWizardProps> = ({
                         ) : (
                           <Check className="w-3 h-3 text-emerald-600 dark:text-emerald-400" />
                         )}
-                        <span>{modLabel}</span>
+                        <span>{isRtl ? opt.titleAr : opt.titleEn}</span>
                       </span>
                     ))}
                   </div>
@@ -2974,11 +2995,20 @@ export const NewProjectWizard: React.FC<NewProjectWizardProps> = ({
             />
           </section>
 
-          {/* Step 2: Pick Grade & Term */}
+          {/* Step 2: Select Exact Deliverables to Generate */}
+          <LessonOutputsSelector
+            value={requestedOutputs}
+            onChange={setRequestedOutputs}
+            lang={lang}
+            disabled={loadingStage !== 'idle'}
+            stepBadge="2"
+          />
+
+          {/* Step 3: Pick Grade & Term */}
           <section className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-6 space-y-5">
             <div className="flex items-center gap-3">
               <span className="w-7 h-7 rounded-lg bg-[#0B1F3A] text-[#D8BA75] font-mono-num text-xs font-extrabold flex items-center justify-center shrink-0">
-                2
+                3
               </span>
               <div>
                 <h2 className="text-base font-bold text-[#0B1F3A] dark:text-slate-100">
@@ -3261,8 +3291,8 @@ export const NewProjectWizard: React.FC<NewProjectWizardProps> = ({
                     ? `جارٍ حفظ المشروع وفتح مساحة العمل... (${elapsedSec} ث)`
                     : `Saving project and opening workspace... (${elapsedSec}s)`
                   : isRtl
-                  ? `سيتم توليد: نموذج التحضير المعتمد (${form.durationMinutes} د) + عرض PowerPoint (${form.requestedSlides} شريحة) + الدرس التفاعلي + المسابقة الإلكترونية + بنك الأسئلة`
-                  : `Generates: Official Prep Form (${form.durationMinutes}m) + ${form.requestedSlides}-slide PowerPoint + Interactive Lesson + Electronic Competition + Question Bank`}
+                  ? `سيتم توليد: ${formatRequestedOutputsSummary(requestedOutputs, lang)}`
+                  : `Will generate: ${formatRequestedOutputsSummary(requestedOutputs, lang)}`}
               </p>
               {chunkProgress && loadingStage === 'analyzing' && (
                 <div className="space-y-1">
@@ -4346,6 +4376,13 @@ export const NewProjectWizard: React.FC<NewProjectWizardProps> = ({
               </div>
             )}
 
+            <LessonOutputsSelector
+              value={requestedOutputs}
+              onChange={setRequestedOutputs}
+              lang={lang}
+              disabled={loadingStage !== 'idle'}
+            />
+
             <div className="flex flex-wrap items-center justify-between gap-4 pt-2">
               <button
                 type="button"
@@ -4380,8 +4417,8 @@ export const NewProjectWizard: React.FC<NewProjectWizardProps> = ({
                         {liveProgressMsg
                           ? `${liveProgressMsg} (${elapsedSec} ${isRtl ? 'ث' : 's'})`
                           : isRtl
-                          ? `جارٍ بناء خطة الدرس والعرض وبنك الأسئلة... (${elapsedSec} ث)`
-                          : `Generating lesson plan, deck & question bank... (${elapsedSec}s)`}
+                          ? `جارٍ بناء العناصر المختارة... (${elapsedSec} ث)`
+                          : `Generating selected deliverables... (${elapsedSec}s)`}
                       </span>
                     </>
                   ) : loadingStage === 'saving' ? (
@@ -4392,7 +4429,11 @@ export const NewProjectWizard: React.FC<NewProjectWizardProps> = ({
                   ) : (
                     <>
                       <Sparkles className="w-4 h-4 text-[#D8BA75]" />
-                      <span>{isRtl ? 'توليد الحزمة التعليمية الكاملة وحفظها سحابيًا' : 'Generate Complete Package & Save to Cloud'}</span>
+                      <span>
+                        {isRtl
+                          ? `توليد وحفظ: ${formatRequestedOutputsSummary(requestedOutputs, lang)}`
+                          : `Generate & Save: ${formatRequestedOutputsSummary(requestedOutputs, lang)}`}
+                      </span>
                     </>
                   )}
                 </button>

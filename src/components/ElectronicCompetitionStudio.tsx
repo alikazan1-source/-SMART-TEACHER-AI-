@@ -4,15 +4,18 @@ import {
   ArrowDown,
   ArrowUp,
   Check,
+  CheckCircle2,
   ChevronDown,
   ChevronUp,
   Download,
   Edit3,
+  FileText,
   ListChecks,
   Loader2,
   Play,
   Plus,
   Printer,
+  ShieldCheck,
   Sparkles,
   Trash2,
   Trophy,
@@ -40,13 +43,23 @@ import {
   extractLessonContextForCompetition,
   getQuestionTypeLabel,
 } from '../services/competitionService';
+import {
+  COMPETITION_ACCREDITATION_STANDARDS,
+  COMPETITION_BLOOM_ORDER,
+  evaluateCompetitionAccreditationMatrix,
+  sanitizeCompetitionForStandards,
+} from '../services/competitionStandards';
 import { apiGenerateCompetition } from '../services/apiClient';
 import { CompetitionArenaPlayer, type CompetitionCompletionStats } from './CompetitionArenaPlayer';
 import { InteractiveCompetitionBuilder } from './InteractiveCompetitionBuilder';
 import { QrShareCard } from './QrShareCard';
+import { QuestionDifficultySelector } from './QuestionDifficultySelector';
 
 const CompetitionPdfModal = lazy(() =>
   import('./CompetitionPdfModal').then((m) => ({ default: m.CompetitionPdfModal }))
+);
+const CompetitionWordModal = lazy(() =>
+  import('./CompetitionWordModal').then((m) => ({ default: m.CompetitionWordModal }))
 );
 const SmartboardTeamArenaModal = lazy(() =>
   import('./SmartboardTeamArenaModal').then((m) => ({ default: m.SmartboardTeamArenaModal }))
@@ -93,7 +106,15 @@ export const ElectronicCompetitionStudio: React.FC<ElectronicCompetitionStudioPr
   );
   const [pdfModalOpen, setPdfModalOpen] = useState(false);
   const [pdfTargetCompetition, setPdfTargetCompetition] = useState<ElectronicCompetition | null>(null);
+  const [wordModalOpen, setWordModalOpen] = useState(false);
+  const [wordTargetCompetition, setWordTargetCompetition] = useState<ElectronicCompetition | null>(null);
   const [smartboardOpen, setSmartboardOpen] = useState(false);
+  const [showStandardsGuide, setShowStandardsGuide] = useState(false);
+
+  const accreditationAudit = useMemo(
+    () => (competition ? evaluateCompetitionAccreditationMatrix(competition) : null),
+    [competition]
+  );
 
   React.useEffect(() => {
     if (!readOnly && initialViewMode) {
@@ -112,6 +133,9 @@ export const ElectronicCompetitionStudio: React.FC<ElectronicCompetitionStudioPr
     'sequencing',
     'matching',
     'categorization',
+  ]);
+  const [selectedBloomLevels, setSelectedBloomLevels] = useState<CompetitionBloomLevel[]>([
+    ...COMPETITION_BLOOM_ORDER,
   ]);
   const [assessmentFocus, setAssessmentFocus] = useState<AssessmentPurpose | 'balanced'>('balanced');
   const [questionCount, setQuestionCount] = useState<number>(8);
@@ -160,6 +184,16 @@ export const ElectronicCompetitionStudio: React.FC<ElectronicCompetitionStudioPr
     });
   };
 
+  const toggleBloomLevel = (lvl: CompetitionBloomLevel) => {
+    setSelectedBloomLevels((prev) => {
+      if (prev.includes(lvl)) {
+        if (prev.length === 1) return prev; // Keep at least one Bloom level active
+        return COMPETITION_BLOOM_ORDER.filter((x) => prev.includes(x) && x !== lvl);
+      }
+      return COMPETITION_BLOOM_ORDER.filter((x) => prev.includes(x) || x === lvl);
+    });
+  };
+
   const scrollToBlueprint = () => {
     window.setTimeout(() => {
       competitionBlueprintRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
@@ -174,6 +208,7 @@ export const ElectronicCompetitionStudio: React.FC<ElectronicCompetitionStudioPr
         format,
         playMode,
         selectedTypes,
+        bloomLevels: selectedBloomLevels,
         assessmentFocus,
         defaultTimePerQuestion: defaultTime,
         enableSpeedBonus,
@@ -231,6 +266,7 @@ export const ElectronicCompetitionStudio: React.FC<ElectronicCompetitionStudioPr
         playMode,
         questionCount,
         selectedTypes,
+        bloomLevels: selectedBloomLevels,
         assessmentFocus,
         defaultTimePerQuestion: defaultTime,
         enableSpeedBonus,
@@ -240,15 +276,18 @@ export const ElectronicCompetitionStudio: React.FC<ElectronicCompetitionStudioPr
         objectives: ctx.objectives,
         keyConcepts: ctx.keyConcepts,
         customInstruction: customInstruction.trim() || undefined,
+        enforceShariaStandards: true,
+        hideReferenceDocuments: true,
       });
+      const cleanGenerated = sanitizeCompetitionForStandards(generated);
       commitCompetition(
         {
-          ...generated,
+          ...cleanGenerated,
           formativeQuizzes: competition?.formativeQuizzes || [],
         },
         isRtl
-          ? `تم توليد مسابقة إلكترونية متكاملة بالذكاء الاصطناعي (${generated.questions.length} أسئلة وفق التقييم التربوي الحديث).`
-          : `Generated a ${generated.questions.length}-question modern assessment competition with AI.`
+          ? `تم توليد مسابقة إلكترونية معتمدة بالذكاء الاصطناعي (${cleanGenerated.questions.length} أسئلة وفق المعايير الخمسة وتصنيف بلوم المطوّر دون ذكر أي مستند مرجعي).`
+          : `Generated a ${cleanGenerated.questions.length}-question accredited competition aligned with the 5 Standards & Revised Bloom.`
       );
     } catch (err) {
       setErrorMsg(
@@ -429,6 +468,18 @@ export const ElectronicCompetitionStudio: React.FC<ElectronicCompetitionStudioPr
 
               <button
                 type="button"
+                onClick={() => {
+                  setWordTargetCompetition(competition);
+                  setWordModalOpen(true);
+                }}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-[#1B3F72] border border-[#E5C97B]/50 text-white text-xs font-extrabold hover:bg-[#143058] whitespace-nowrap"
+              >
+                <FileText className="w-3.5 h-3.5 text-[#F3DFA6]" />
+                <span>{isRtl ? 'تصدير Word الرسمي والباريم' : 'Official Word & Barème'}</span>
+              </button>
+
+              <button
+                type="button"
                 onClick={async () => {
                   const { downloadStandaloneCompetitionHtml } = await import(
                     '../services/competitionHtmlExporter'
@@ -472,6 +523,10 @@ export const ElectronicCompetitionStudio: React.FC<ElectronicCompetitionStudioPr
           onExportOfficialPdf={(compToExport) => {
             setPdfTargetCompetition(compToExport);
             setPdfModalOpen(true);
+          }}
+          onExportOfficialWord={(compToExport) => {
+            setWordTargetCompetition(compToExport);
+            setWordModalOpen(true);
           }}
           onSwitchToStudio={() => setViewMode('studio')}
         />
@@ -580,6 +635,67 @@ export const ElectronicCompetitionStudio: React.FC<ElectronicCompetitionStudioPr
                           {isRtl ? qt.shortDescAr : qt.shortDescEn}
                         </p>
                       </div>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            {/* 6-Level Revised Bloom's Taxonomy Progression Selector */}
+            <div className="space-y-2.5 pt-2 border-t border-slate-100 dark:border-slate-800">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <label className="text-xs font-extrabold text-[#0B1F3A] dark:text-slate-100">
+                    {isRtl
+                      ? 'تدرّج مستويات تصنيف بلوم المطوّر المستهدفة (مع ضبط نسبة التذكّر ≤ 20%):'
+                      : 'Target Revised Bloom’s Taxonomy Progression (Recall Capped ≤ 20%):'}
+                  </label>
+                  <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
+                    {isRtl
+                      ? 'التزام صارم بمعايير المنهاج الشرعي (صلى الله عليه وآله وسلم) وإخفاء تام لأي مستند مرجعي أو نص مرفوع.'
+                      : 'Strict Sharia curriculum compliance with zero mention of reference documents or page citations.'}
+                  </p>
+                </div>
+                <div className="flex items-center gap-2.5">
+                  <span className="text-[11px] font-mono-num text-slate-500 dark:text-slate-400">
+                    {selectedBloomLevels.length} / {COMPETITION_BLOOM_ORDER.length}{' '}
+                    {isRtl ? 'مستويات مفعّلة' : 'levels active'}
+                  </span>
+                  {selectedBloomLevels.length < COMPETITION_BLOOM_ORDER.length && (
+                    <button
+                      type="button"
+                      onClick={() => setSelectedBloomLevels([...COMPETITION_BLOOM_ORDER])}
+                      className="text-[11px] font-bold text-[#A58032] hover:text-[#0B1F3A] dark:hover:text-white whitespace-nowrap"
+                    >
+                      {isRtl ? 'تفعيل المستويات الستة' : 'Select All 6'}
+                    </button>
+                  )}
+                </div>
+              </div>
+              <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2">
+                {COMPETITION_BLOOM_ORDER.map((lvl, idx) => {
+                  const active = selectedBloomLevels.includes(lvl);
+                  const meta = COMPETITION_BLOOM_LABELS[lvl];
+                  return (
+                    <button
+                      key={lvl}
+                      type="button"
+                      onClick={() => toggleBloomLevel(lvl)}
+                      className={`text-start px-3 py-2.5 rounded-lg border transition-colors flex items-center gap-2 ${
+                        active
+                          ? 'border-[#0B1F3A] bg-[#F7F9FC] dark:bg-slate-950'
+                          : 'border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 opacity-65 hover:opacity-100'
+                      }`}
+                    >
+                      <span
+                        className="w-5 h-5 rounded text-[10px] font-extrabold font-mono-num flex items-center justify-center shrink-0 text-white"
+                        style={{ backgroundColor: active ? meta.color : '#94A3B8' }}
+                      >
+                        {idx + 1}
+                      </span>
+                      <span className="text-xs font-extrabold text-[#0B1F3A] dark:text-slate-100 truncate">
+                        {isRtl ? meta.ar : meta.en}
+                      </span>
                     </button>
                   );
                 })}
@@ -903,7 +1019,232 @@ export const ElectronicCompetitionStudio: React.FC<ElectronicCompetitionStudioPr
                 </button>
               )}
             </div>
+
+            {/* Collapsible 6-Standards Reference Banner (Active on every generation) */}
+            <div className="pt-2 border-t border-slate-100 dark:border-slate-800">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2 text-xs text-slate-700 dark:text-slate-300">
+                  <ShieldCheck className="w-4 h-4 text-[#14532D] dark:text-emerald-400 shrink-0" />
+                  <span className="font-bold text-[#0B1F3A] dark:text-slate-100">
+                    {isRtl
+                      ? 'المعايير المعتمدة مفعّلة تلقائيًا: جدول المواصفات · هرم بلوم (20–30% دنيا / 70–80% عليا) · الوضعية التقييمية واستقلالية الأسئلة · الصياغة بلا نفي مزدوج · شبكة التصحيح والزمن · الفروق الفردية.'
+                      : '6 Unified Modern & Religious Standards (Table of Specs, Bloom 20-30%/70-80%, Competency Situations, Clarity, Rubric & Differentiation) are enforced automatically.'}
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setShowStandardsGuide((prev) => !prev)}
+                  className="inline-flex items-center gap-1 text-xs font-bold text-[#14532D] dark:text-emerald-400 hover:underline whitespace-nowrap"
+                >
+                  <span>
+                    {showStandardsGuide
+                      ? isRtl
+                        ? 'إخفاء دليل المعايير الستة المعتمدة'
+                        : 'Hide 6-Standards Guide'
+                      : isRtl
+                      ? 'عرض دليل المعايير التربوية المعتمدة (6 محاور)'
+                      : 'View 6 Accreditation Standards'}
+                  </span>
+                  {showStandardsGuide ? (
+                    <ChevronUp className="w-3.5 h-3.5" />
+                  ) : (
+                    <ChevronDown className="w-3.5 h-3.5" />
+                  )}
+                </button>
+              </div>
+
+              {showStandardsGuide && (
+                <div className="mt-3 grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
+                  {COMPETITION_ACCREDITATION_STANDARDS.map((std) => (
+                    <div
+                      key={std.id}
+                      className="p-3.5 rounded-lg border border-slate-200 dark:border-slate-800 bg-[#FCFBF8] dark:bg-slate-950/60 space-y-1.5"
+                    >
+                      <div className="flex items-center gap-2">
+                        <span className="w-5 h-5 rounded-md bg-[#0B1F3A] text-[#E5C97B] text-[11px] font-extrabold inline-flex items-center justify-center shrink-0">
+                          {std.order}
+                        </span>
+                        <h4 className="text-xs font-extrabold text-[#0B1F3A] dark:text-slate-100">
+                          {isRtl ? std.titleAr : std.titleEn}
+                        </h4>
+                      </div>
+                      <ul className="space-y-1 text-[11px] leading-relaxed text-slate-600 dark:text-slate-400 list-disc ps-4">
+                        {(isRtl ? std.criteriaAr : std.criteriaEn).map((item, idx) => (
+                          <li key={idx}>{item}</li>
+                        ))}
+                      </ul>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
           </section>
+
+          {/* 1.5 Live 6-Dimension Accreditation Matrix for Current Competition */}
+          {competition && accreditationAudit && (
+            <section className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-slate-100 dark:border-slate-800">
+                <div className="flex items-center gap-2.5 min-w-0">
+                  <div className="w-9 h-9 rounded-lg bg-[#14532D] text-[#E5C97B] flex items-center justify-center shrink-0">
+                    <ShieldCheck className="w-5 h-5" />
+                  </div>
+                  <div className="min-w-0">
+                    <h3 className="text-sm font-extrabold text-[#0B1F3A] dark:text-slate-100">
+                      {isRtl
+                        ? 'مصفوفة التحقق واعتماد المسابقة التربوية (جدول المواصفات · المقاربة بالكفايات · هرم بلوم)'
+                        : 'Live Competition Accreditation Matrix (6 Modern & Competency Standards + Bloom)'}
+                    </h3>
+                    <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                      {accreditationAudit.referenceDocumentLeakCount === 0
+                        ? isRtl
+                          ? `خلوّ تام من ذكر أي مستند مرجعي خارجي ✓ · بلوم: دنيا ${accreditationAudit.lowerOrderPercentage}% (المستهدف 20–30%) / عليا ${accreditationAudit.higherOrderPercentage}% (المستهدف 70–80%) · استقلالية الأسئلة ✓.`
+                          : `Zero external reference mentions ✓ · Bloom: Lower ${accreditationAudit.lowerOrderPercentage}% (target 20–30%) / Higher ${accreditationAudit.higherOrderPercentage}% (target 70–80%) · Item independence ✓.`
+                        : isRtl
+                        ? `تنبيه: تم رصد ${accreditationAudit.referenceDocumentLeakCount} إشارة إلى مستند مرجعي أو صفحة — يُنصح بالتنظيف الفوري قبل التصدير.`
+                        : `Alert: ${accreditationAudit.referenceDocumentLeakCount} reference-document mention(s) detected — clean before exporting.`}
+                    </p>
+                  </div>
+                </div>
+
+                <div className="flex items-center gap-2.5">
+                  {(accreditationAudit.referenceDocumentLeakCount > 0 ||
+                    accreditationAudit.hasDoctrinalSalutationIssue) && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const sanitized = sanitizeCompetitionForStandards(competition);
+                        commitCompetition(
+                          sanitized,
+                          isRtl
+                            ? 'تم تنظيف المسابقة وإزالة أي إشارة لمستند مرجعي وضبط الصياغة الشرعية بنجاح.'
+                            : 'Cleaned competition and removed all reference-document mentions.'
+                        );
+                      }}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-amber-600 text-white text-xs font-extrabold hover:bg-amber-700 whitespace-nowrap"
+                    >
+                      <Sparkles className="w-3.5 h-3.5" />
+                      <span>{isRtl ? 'تنظيف وضبط المعايير فورًا' : 'Clean & Align Standards'}</span>
+                    </button>
+                  )}
+                  <div className="text-end">
+                    <div className="text-[11px] font-bold text-slate-500 dark:text-slate-400">
+                      {isRtl ? 'جاهزية الاعتماد' : 'Readiness'}
+                    </div>
+                    <div
+                      className={`text-lg font-extrabold font-mono-num leading-none ${
+                        accreditationAudit.isAccreditedReady
+                          ? 'text-emerald-700 dark:text-emerald-400'
+                          : 'text-amber-700 dark:text-amber-400'
+                      }`}
+                    >
+                      {accreditationAudit.overallScore}%
+                    </div>
+                  </div>
+                </div>
+              </div>
+
+              {/* 5-Dimension Matrix Table */}
+              <div className="overflow-x-auto border border-slate-200 dark:border-slate-800 rounded-lg">
+                <table className="w-full text-xs">
+                  <thead>
+                    <tr className="bg-[#0B1F3A] text-white">
+                      <th className="py-2 px-3 text-start font-extrabold w-40">
+                        {isRtl ? 'البعد التربوي' : 'Dimension'}
+                      </th>
+                      <th className="py-2 px-3 text-start font-extrabold">
+                        {isRtl ? 'المؤشر الأساسي للتحقق' : 'Core Verification Indicator'}
+                      </th>
+                      <th className="py-2 px-3 text-start font-extrabold">
+                        {isRtl ? 'نتيجة الفحص الحيّ للمسابقة' : 'Live Competition Check'}
+                      </th>
+                      <th className="py-2 px-3 text-center font-extrabold w-24">
+                        {isRtl ? 'الحالة' : 'Status'}
+                      </th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+                    {accreditationAudit.dimensions.map((dim) => (
+                      <tr
+                        key={dim.id}
+                        className="bg-white dark:bg-slate-900 hover:bg-slate-50/70 dark:hover:bg-slate-800/40"
+                      >
+                        <td className="py-2.5 px-3 font-extrabold text-[#0B1F3A] dark:text-slate-100 whitespace-nowrap">
+                          {isRtl ? dim.matrixLabelAr : dim.matrixLabelEn}
+                        </td>
+                        <td className="py-2.5 px-3 text-slate-600 dark:text-slate-400 leading-relaxed">
+                          {isRtl ? dim.indicatorAr : dim.indicatorEn}
+                        </td>
+                        <td className="py-2.5 px-3 text-slate-800 dark:text-slate-200 font-semibold leading-relaxed">
+                          {isRtl ? dim.detailAr : dim.detailEn}
+                        </td>
+                        <td className="py-2.5 px-3 text-center whitespace-nowrap">
+                          {dim.status === 'pass' ? (
+                            <span className="inline-flex items-center gap-1 text-emerald-700 dark:text-emerald-400 font-extrabold">
+                              <CheckCircle2 className="w-4 h-4" />
+                              <span>{isRtl ? 'معتمد' : 'Pass'}</span>
+                            </span>
+                          ) : (
+                            <span className="inline-flex items-center gap-1 text-amber-700 dark:text-amber-400 font-extrabold">
+                              <AlertTriangle className="w-4 h-4" />
+                              <span>{isRtl ? 'مراجعة' : 'Review'}</span>
+                            </span>
+                          )}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+
+              {/* 6-Level Revised Bloom Cognitive Distribution Breakdown */}
+              <div className="space-y-2 pt-1">
+                <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                  <span className="font-extrabold text-[#0B1F3A] dark:text-slate-100">
+                    {isRtl
+                      ? 'توزيع الأسئلة على تدرّج تصنيف بلوم المطوّر (6 مستويات):'
+                      : 'Question Distribution Across Revised Bloom’s Taxonomy (6 Levels):'}
+                  </span>
+                  <span className="text-[11px] font-semibold text-slate-500 dark:text-slate-400">
+                    {isRtl
+                      ? 'التذكّر ← الفهم ← التطبيق ← التحليل ← التقويم ← الإبداع'
+                      : 'Remember → Understand → Apply → Analyze → Evaluate → Create'}
+                  </span>
+                </div>
+                <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2">
+                  {COMPETITION_BLOOM_ORDER.map((lvl, idx) => {
+                    const meta = COMPETITION_BLOOM_LABELS[lvl];
+                    const totalQ = Math.max(1, competition.questions.length);
+                    const count = competition.questions.filter((q) => q.bloomLevel === lvl).length;
+                    const pct = Math.round((count / totalQ) * 100);
+                    return (
+                      <div
+                        key={lvl}
+                        className="p-2.5 rounded-lg border border-slate-200 dark:border-slate-800 bg-[#FCFBF8] dark:bg-slate-950/60 space-y-1.5"
+                      >
+                        <div className="flex items-center justify-between gap-1">
+                          <span className="text-[11px] font-extrabold text-[#0B1F3A] dark:text-slate-100 truncate">
+                            {idx + 1}. {isRtl ? meta.ar : meta.en}
+                          </span>
+                          <span className="text-[11px] font-mono-num font-bold text-slate-600 dark:text-slate-300">
+                            {count}
+                          </span>
+                        </div>
+                        <div className="h-1.5 w-full rounded bg-slate-200 dark:bg-slate-800 overflow-hidden">
+                          <div
+                            className="h-full rounded transition-all"
+                            style={{ width: `${pct}%`, backgroundColor: meta.color }}
+                          />
+                        </div>
+                        <div className="text-[10px] font-mono-num text-slate-500 dark:text-slate-400">
+                          {pct}%
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            </section>
+          )}
 
           {/* 2. Current Competition Blueprint & Editable Questions */}
           {competition && stats && (
@@ -1006,7 +1347,13 @@ export const ElectronicCompetitionStudio: React.FC<ElectronicCompetitionStudioPr
                           </p>
                         </div>
 
-                        <div className="flex items-center gap-1 shrink-0">
+                        <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                          <QuestionDifficultySelector
+                            value={q.difficulty}
+                            onChange={(next) => updateQuestion(q.id, { difficulty: next })}
+                            lang={lang}
+                            size="xs"
+                          />
                           <button
                             type="button"
                             disabled={idx === 0}
@@ -1051,6 +1398,17 @@ export const ElectronicCompetitionStudio: React.FC<ElectronicCompetitionStudioPr
                       {/* Expanded Inline Question Editor */}
                       {isExpanded && (
                         <div className="p-4 rounded-xl bg-[#F7F9FC] dark:bg-slate-950 border border-slate-200 dark:border-slate-800 space-y-3.5">
+                          <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-slate-200/70 dark:border-slate-800">
+                            <span className="text-[11px] font-bold text-slate-600 dark:text-slate-300">
+                              {isRtl ? 'مستوى صعوبة السؤال' : 'Question Difficulty Level'}
+                            </span>
+                            <QuestionDifficultySelector
+                              value={q.difficulty}
+                              onChange={(next) => updateQuestion(q.id, { difficulty: next })}
+                              lang={lang}
+                              size="sm"
+                            />
+                          </div>
                           <div className="grid grid-cols-1 sm:grid-cols-4 gap-2.5">
                             <div>
                               <label className="block text-[11px] font-bold text-slate-600 dark:text-slate-300 mb-1">
@@ -1416,6 +1774,22 @@ export const ElectronicCompetitionStudio: React.FC<ElectronicCompetitionStudioPr
             schoolName={schoolName}
             schoolLogoUrl={schoolLogoUrl}
             onClose={() => setPdfModalOpen(false)}
+            onNotify={onNotify}
+          />
+        </Suspense>
+      )}
+
+      {wordModalOpen && (wordTargetCompetition || competition) && (
+        <Suspense fallback={null}>
+          <CompetitionWordModal
+            open={wordModalOpen}
+            project={project}
+            competition={(wordTargetCompetition || competition)!}
+            lang={lang}
+            teacherName={teacherName}
+            schoolName={schoolName}
+            schoolLogoUrl={schoolLogoUrl}
+            onClose={() => setWordModalOpen(false)}
             onNotify={onNotify}
           />
         </Suspense>

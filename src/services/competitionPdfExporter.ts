@@ -7,6 +7,13 @@ import type {
 } from '../types/lesson';
 import { COMPETITION_BLOOM_LABELS } from './competitionService';
 import {
+  BLOOM_COGNITIVE_WEIGHT,
+  COMPETITION_ACCREDITATION_STANDARDS,
+  sanitizeCompetitionForStandards,
+  UNIFIED_RUBRIC_FLEXIBILITY_NOTE_AR,
+  UNIFIED_RUBRIC_FLEXIBILITY_NOTE_EN,
+} from './competitionStandards';
+import {
   buildPdfWatermarkOverlayHtml,
   getPdfWatermarkStyles,
   resolvePdfWatermarkText,
@@ -138,15 +145,23 @@ export function defaultSubBreakdownForQuestion(
     return `${formatMarksAr(each)} لكل خطوة مرتّبة`;
   }
   if (q.type === 'case_scenario') {
+    if (cleanMarks >= 2) {
+      const choiceMark = Math.round((cleanMarks * 0.5) * 4) / 4;
+      const reasonMark = Math.max(0, Math.round((cleanMarks - choiceMark) * 4) / 4);
+      return `${formatMarksAr(choiceMark)} للاختيار الصحيح + ${formatMarksAr(reasonMark)} للتحليل والتعليل القيمي (تُقبل الصياغة المكافئة)`;
+    }
     return `${formatMarksAr(cleanMarks)} للتحليل والاختيار الصحيح`;
+  }
+  if (q.bloomLevel === 'analyze' || q.bloomLevel === 'evaluate' || q.bloomLevel === 'create') {
+    return `${formatMarksAr(cleanMarks)} وفق دقّة الفكرة والتعليل (تُقبل الصياغة المكافئة)`;
   }
   return formatMarksAr(cleanMarks);
 }
 
 /**
  * Smartly distributes a target total grade (e.g., 20 marks) across competition questions
- * proportionally to their cognitive difficulty & original point weight, rounded to clean 0.5 increments
- * so the sum matches the exact target total with zero rounding error.
+ * proportionally to Revised Bloom's Taxonomy cognitive weight & question complexity (Standard 4: Fair Marks),
+ * rounded to clean 0.5 increments so the sum matches the exact target total with zero rounding error.
  */
 export function autoDistributeBareme(
   questions: CompetitionQuestion[],
@@ -158,6 +173,7 @@ export function autoDistributeBareme(
 
   const weights = questions.map((q) => {
     const base = q.points || 100;
+    const bloomWeight = BLOOM_COGNITIVE_WEIGHT[q.bloomLevel] ?? 1.0;
     const typeBoost =
       q.type === 'case_scenario' || q.type === 'categorization'
         ? 1.25
@@ -166,7 +182,7 @@ export function autoDistributeBareme(
         : q.type === 'true_false_justify' && q.isTrue === false
         ? 1.15
         : 1.0;
-    return Math.max(10, base * typeBoost);
+    return Math.max(10, base * bloomWeight * typeBoost);
   });
 
   const weightSum = weights.reduce((a, b) => a + b, 0) || 1;
@@ -896,6 +912,33 @@ function buildBaremeSummaryTableHtml(
           </tr>
         </tbody>
       </table>
+      <div style="margin-top:10px; padding:8px 10px; border:1px solid #C5DDD0; border-right:3.5px solid #14532D; background:#F7FBF9; border-radius:4px; font-size:11px; line-height:1.65; color:#1E293B;">
+        <strong style="color:#14532D;">${isRtl ? 'سلّم التصحيح الموحّد ومبدأ الإنصاف التربوي:' : 'Unified Grading Rubric & Fairness Principle:'}</strong>
+        <span>${escapeHtml(isRtl ? UNIFIED_RUBRIC_FLEXIBILITY_NOTE_AR : UNIFIED_RUBRIC_FLEXIBILITY_NOTE_EN)}</span>
+      </div>
+      <div style="margin-top:10px;">
+        <div style="font-size:11.5px; font-weight:800; color:#14532D; margin-bottom:4px;">
+          ${isRtl ? 'مصفوفة اعتماد المسابقة التربوية (جدول المواصفات · المقاربة بالكفايات · هرم بلوم · شبكة التصحيح):' : 'Competition Accreditation Matrix (6 Modern Curriculum & Competency Standards):'}
+        </div>
+        <table class="of-tf-table" style="font-size:10.5px;">
+          <thead>
+            <tr>
+              <th style="width:24%; text-align:center;">${isRtl ? 'البعد التربوي' : 'Dimension'}</th>
+              <th style="width:76%; text-align:start;">${isRtl ? 'المؤشر الأساسي للتحقق والاعتماد' : 'Core Verification Indicator'}</th>
+            </tr>
+          </thead>
+          <tbody>
+            ${COMPETITION_ACCREDITATION_STANDARDS.map(
+              (std) => `
+                <tr>
+                  <td style="font-weight:700; color:#14532D; text-align:center;">${escapeHtml(isRtl ? std.matrixLabelAr : std.matrixLabelEn)}</td>
+                  <td>${escapeHtml(isRtl ? std.matrixIndicatorAr : std.matrixIndicatorEn)}</td>
+                </tr>
+              `
+            ).join('')}
+          </tbody>
+        </table>
+      </div>
     </div>
   `;
 }
@@ -1363,7 +1406,8 @@ export function buildOfficialCompetitionPrintHtml(
   inlinedAssociationLogo?: string
 ): string {
   const isRtl = lang === 'ar';
-  const questions = competition.questions || [];
+  const cleanCompetition = sanitizeCompetitionForStandards(competition);
+  const questions = cleanCompetition.questions || [];
   const sections = groupCompetitionQuestions(questions, options.baremeMap);
   const totalMarks = computeTotalBaremeMarks(questions, options.baremeMap);
   const resolvedLogo = inlinedAssociationLogo || options.associationLogoUrl;

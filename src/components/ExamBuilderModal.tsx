@@ -26,11 +26,13 @@ import type { AppLanguage, LessonFolder, LessonProject, QuestionBankItem } from 
 import {
   BLOOM_LEVELS_META,
   BloomLevelKey,
+  type DifficultyLevelKey,
   FlattenedQuestionItem,
   flattenProjectQuestions,
   getBloomLabel,
   getQuestionTypeLabel,
 } from '../services/questionBankExporter';
+import { QuestionDifficultySelector } from './QuestionDifficultySelector';
 import {
   OFFICIAL_ASSOCIATION_LOGO_PATH,
   toArabicDigits,
@@ -135,6 +137,12 @@ interface ExamBuilderModalProps {
   initialProjectId?: string;
   initialFolderId?: string;
   onHydrateProjects?: (targets: LessonProject[]) => Promise<LessonProject[]>;
+  onUpdateQuestionDifficulty?: (
+    projectId: string,
+    questionId: string | undefined,
+    questionText: string,
+    difficulty: DifficultyLevelKey
+  ) => void;
   onClose: () => void;
   onNotify?: (msg: string) => void;
 }
@@ -154,6 +162,7 @@ export const ExamBuilderModal: React.FC<ExamBuilderModalProps> = ({
   initialProjectId,
   initialFolderId,
   onHydrateProjects,
+  onUpdateQuestionDifficulty,
   onClose,
   onNotify,
 }) => {
@@ -195,6 +204,7 @@ export const ExamBuilderModal: React.FC<ExamBuilderModalProps> = ({
 
   // Selected questions with individual marks & sub-breakdown
   const [selections, setSelections] = useState<ExamQuestionSelection[]>([]);
+  const [difficultyOverrides, setDifficultyOverrides] = useState<Record<string, DifficultyLevelKey>>({});
   const [watermark, setWatermark] = useState<PdfWatermarkConfig>(() =>
     loadSavedPdfWatermarkConfig()
   );
@@ -453,14 +463,22 @@ export const ExamBuilderModal: React.FC<ExamBuilderModalProps> = ({
     if (selectedUidSet.has(uid)) {
       setSelections((prev) => prev.filter((s) => s.uid !== uid));
     } else {
-      const defaultPts = item.question.type === 'short_answer' ? 3 : 2;
+      const overrideDiff = difficultyOverrides[uid];
+      const effectiveItem: FlattenedQuestionItem = overrideDiff
+        ? {
+            ...item,
+            difficultyKey: overrideDiff,
+            question: { ...item.question, difficulty: overrideDiff },
+          }
+        : item;
+      const defaultPts = effectiveItem.question.type === 'short_answer' ? 3 : 2;
       setSelections((prev) => [
         ...prev,
         {
           uid,
-          item,
+          item: effectiveItem,
           points: defaultPts,
-          subBreakdown: defaultExamSubBreakdown(item, defaultPts, lang),
+          subBreakdown: defaultExamSubBreakdown(effectiveItem, defaultPts, lang),
         },
       ]);
     }
@@ -521,6 +539,29 @@ export const ExamBuilderModal: React.FC<ExamBuilderModalProps> = ({
     setSelections((prev) =>
       prev.map((s) => (s.uid === uid ? { ...s, subBreakdown: text } : s))
     );
+  };
+
+  const updateQuestionDifficulty = (
+    uid: string,
+    item: FlattenedQuestionItem,
+    nextDiff: DifficultyLevelKey
+  ) => {
+    setDifficultyOverrides((prev) => ({ ...prev, [uid]: nextDiff }));
+    setSelections((prev) =>
+      prev.map((s) =>
+        s.uid === uid
+          ? {
+              ...s,
+              item: {
+                ...s.item,
+                difficultyKey: nextDiff,
+                question: { ...s.item.question, difficulty: nextDiff },
+              },
+            }
+          : s
+      )
+    );
+    onUpdateQuestionDifficulty?.(item.projectId, item.question.id, item.question.question, nextDiff);
   };
 
   const moveSelection = (idx: number, delta: -1 | 1) => {
@@ -1839,17 +1880,25 @@ export const ExamBuilderModal: React.FC<ExamBuilderModalProps> = ({
                             </button>
                           </div>
                         </div>
-                        <input
-                          type="text"
-                          value={sel.subBreakdown ?? ''}
-                          onChange={(e) => updateSubBreakdown(sel.uid, e.target.value)}
-                          placeholder={
-                            isRtl
-                              ? 'تفصيل الباريم (مثال: علامتان لكل بند...)'
-                              : 'Sub-mark breakdown...'
-                          }
-                          className="w-full px-2 py-1 rounded border border-slate-200 dark:border-slate-600 bg-white dark:bg-slate-900 text-[10.5px] text-slate-600 dark:text-slate-300 placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:outline-none focus:border-[#14532D] dark:focus:border-emerald-500"
-                        />
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <QuestionDifficultySelector
+                            value={difficultyOverrides[sel.uid] || sel.item.question.difficulty}
+                            onChange={(next) => updateQuestionDifficulty(sel.uid, sel.item, next)}
+                            lang={lang}
+                            size="xs"
+                          />
+                          <input
+                            type="text"
+                            value={sel.subBreakdown ?? ''}
+                            onChange={(e) => updateSubBreakdown(sel.uid, e.target.value)}
+                            placeholder={
+                              isRtl
+                                ? 'تفصيل الباريم (مثال: علامتان لكل بند...)'
+                                : 'Sub-mark breakdown...'
+                            }
+                            className="flex-1 min-w-[140px] px-2 py-1 rounded border border-slate-200 dark:border-slate-600 bg-white dark:bg-slate-900 text-[10.5px] text-slate-600 dark:text-slate-300 placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:outline-none focus:border-[#14532D] dark:focus:border-emerald-500"
+                          />
+                        </div>
                       </div>
                     ))}
                   </div>
@@ -1864,12 +1913,21 @@ export const ExamBuilderModal: React.FC<ExamBuilderModalProps> = ({
                   ) : (
                     filteredPool.map(({ uid, item }) => {
                       const isPicked = selectedUidSet.has(uid);
+                      const effectiveDifficulty =
+                        difficultyOverrides[uid] || item.question.difficulty;
                       return (
-                        <button
+                        <div
                           key={uid}
-                          type="button"
+                          role="button"
+                          tabIndex={0}
                           onClick={() => toggleQuestion(uid, item)}
-                          className={`w-full text-start p-3 rounded-lg border transition-colors space-y-1 ${
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter' || e.key === ' ') {
+                              e.preventDefault();
+                              toggleQuestion(uid, item);
+                            }
+                          }}
+                          className={`w-full text-start p-3 rounded-lg border transition-colors space-y-1.5 cursor-pointer ${
                             isPicked
                               ? 'border-[#14532D] dark:border-emerald-500 bg-[#EDF7F0]/55 dark:bg-emerald-950/35'
                               : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800/70 hover:border-[#C6A253]'
@@ -1889,11 +1947,19 @@ export const ExamBuilderModal: React.FC<ExamBuilderModalProps> = ({
                               {isPicked && <Check className="w-3 h-3" />}
                             </span>
                           </div>
-                          <p className="text-[10.5px] text-slate-500 dark:text-slate-400">
-                            {item.projectTitle} · {getBloomLabel(item.bloomKey, lang)} ·{' '}
-                            {getQuestionTypeLabel(item.question.type, lang)}
-                          </p>
-                        </button>
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <p className="text-[10.5px] text-slate-500 dark:text-slate-400">
+                              {item.projectTitle} · {getBloomLabel(item.bloomKey, lang)} ·{' '}
+                              {getQuestionTypeLabel(item.question.type, lang)}
+                            </p>
+                            <QuestionDifficultySelector
+                              value={effectiveDifficulty}
+                              onChange={(next) => updateQuestionDifficulty(uid, item, next)}
+                              lang={lang}
+                              size="xs"
+                            />
+                          </div>
+                        </div>
                       );
                     })
                   )}

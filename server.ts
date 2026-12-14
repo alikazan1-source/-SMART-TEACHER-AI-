@@ -447,6 +447,11 @@ const generatePackageSchema = z.object({
     rawTextNotes: clampedOptionalString(40000),
   }),
   analysis: z.record(z.string(), z.unknown()),
+  requestedOutputs: z
+    .array(z.enum(['plan', 'presentation', 'questions', 'game']))
+    .min(1)
+    .max(4)
+    .optional(),
 });
 
 function formatAiError(err: unknown, fallbackArabic: string): { status: number; message: string } {
@@ -470,7 +475,7 @@ function formatAiError(err: unknown, fallbackArabic: string): { status: number; 
       return {
         status: 429,
         message:
-          'تم استنفاد الحصة اليومية المجانية لطلبات الذكاء الاصطناعي على الخادم المشترك للمعلمين. يرجى إعادة المحاولة لاحقًا أو ترقية مفتاح الخدمة في إعدادات المنصة.',
+          'تم استنفاد الحصة اليومية المجانية لطلبات الذكاء الاصطناعي على هذا المفتاح. يمكنك اختيار مفتاح مفعّل الفوترة من Settings > Secrets لرفع الحصة اليومية، أو إعادة المحاولة لاحقًا.',
       };
     }
     return {
@@ -487,7 +492,13 @@ function formatAiError(err: unknown, fallbackArabic: string): { status: number; 
       message: 'استغرقت استجابة الذكاء الاصطناعي وقتًا أطول من المعتاد. يرجى إعادة المحاولة أو تقليل عدد صفحات الملف المرفوع.',
     };
   }
-  if (raw.includes('503') || raw.includes('UNAVAILABLE') || raw.includes('high demand')) {
+  if (
+    raw.includes('503') ||
+    raw.includes('UNAVAILABLE') ||
+    raw.includes('high demand') ||
+    raw.includes('Backup provider') ||
+    raw.includes('NO_BACKUP_AI_PROVIDERS_CONFIGURED')
+  ) {
     return {
       status: 503,
       message: 'خوادم الذكاء الاصطناعي تواجه ضغطًا مرتفعًا مؤقتًا حاليًا. يرجى إعادة المحاولة بعد لحظات قليلة.',
@@ -1706,6 +1717,7 @@ async function startServer() {
         const result = await generateFullLessonPackage({
           form: parsed.data.form as NewProjectFormInput,
           analysis: parsed.data.analysis as unknown as SourceAnalysis,
+          requestedOutputs: parsed.data.requestedOutputs,
         });
         console.log(
           `[/api/ai/generate-package] OK in ${((Date.now() - startedAt) / 1000).toFixed(1)}s | slides=${result.presentation?.slides?.length ?? 0} | tokens=${result.tokensUsed}`
@@ -1779,6 +1791,7 @@ async function startServer() {
           {
             form: parsed.data.form as NewProjectFormInput,
             analysis: parsed.data.analysis as unknown as SourceAnalysis,
+            requestedOutputs: parsed.data.requestedOutputs,
           },
           (evt) => {
             writeLine({
@@ -1895,6 +1908,7 @@ async function startServer() {
             {
               form: parsed.data.form as NewProjectFormInput,
               analysis: parsed.data.analysis as unknown as SourceAnalysis,
+              requestedOutputs: parsed.data.requestedOutputs,
             },
             (evt) => {
               job.stage = evt.stage;

@@ -7,11 +7,11 @@ import {
   fetchLatestCommunityLessons,
 } from '../services/recentLessonsService';
 
-const CommunityLessonPreviewModal = lazy(() =>
+const loadCommunityPreviewModal = () =>
   import('./CommunityLessonPreviewModal').then((m) => ({
     default: m.CommunityLessonPreviewModal,
-  }))
-);
+  }));
+const CommunityLessonPreviewModal = lazy(loadCommunityPreviewModal);
 
 interface RecentTeacherLessonsFeedProps {
   lang: AppLanguage;
@@ -182,6 +182,7 @@ export const RecentTeacherLessonsFeed: React.FC<RecentTeacherLessonsFeedProps> =
               return (
                 <article
                   key={item.id}
+                  onMouseEnter={() => { void loadCommunityPreviewModal(); }}
                   onClick={() => { void handleOpenPreview(item); }}
                   role="button"
                   tabIndex={0}
@@ -263,12 +264,26 @@ export const RecentTeacherLessonsFeed: React.FC<RecentTeacherLessonsFeedProps> =
                   </div>
 
                   <div className="pt-3 border-t border-slate-200/80 dark:border-slate-800 flex items-center justify-between gap-2">
-                    <span className="inline-flex items-center gap-1 text-[11px] text-slate-500 dark:text-slate-400 truncate">
-                      <Clock className="w-3 h-3 shrink-0" />
-                      <span className="truncate">
-                        {item.schoolName || (isRtl ? 'معاينة فورية' : 'Instant preview')}
+                    {onOpenOwnProject && (isAdmin || isMine || (isDemoSession && item.ownerId === 'demo')) ? (
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          const id = item.projectId || item.id;
+                          onOpenOwnProject(id, communityLessonToPreviewProject(item));
+                        }}
+                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-[#0B1F3A] text-white text-[11px] font-bold hover:bg-[#132E52] active:scale-[0.98] transition-all whitespace-nowrap cursor-pointer"
+                      >
+                        <span>{isRtl ? 'فتح في مساحة العمل' : 'Open in Workspace'}</span>
+                      </button>
+                    ) : (
+                      <span className="inline-flex items-center gap-1 text-[11px] text-slate-500 dark:text-slate-400 truncate">
+                        <Clock className="w-3 h-3 shrink-0" />
+                        <span className="truncate">
+                          {item.schoolName || (isRtl ? 'معاينة فورية' : 'Instant preview')}
+                        </span>
                       </span>
-                    </span>
+                    )}
                     <span className="inline-flex items-center gap-1.5 text-xs font-bold text-[#0B1F3A] dark:text-[var(--brand-accent)] shrink-0">
                       {openingId === item.id ? (
                         <Loader2 className="w-3.5 h-3.5 animate-spin" />

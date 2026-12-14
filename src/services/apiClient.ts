@@ -6,8 +6,14 @@ import {
   loadSavedDocumentExportTemplate,
   type DocumentExportTemplateId,
 } from './documentExportTemplates';
+import {
+  normalizeCompetitionBloomLevels,
+  sanitizeCompetitionForStandards,
+  stripCompetitionReferenceDocumentMentions,
+} from './competitionStandards';
 import type {
   AssessmentPurpose,
+  CompetitionBloomLevel,
   CompetitionFormat,
   CompetitionQuestionType,
   EducationalGame,
@@ -28,6 +34,7 @@ import type {
   ReelStyleTone,
   ReelVisualTheme,
   ReelVoiceName,
+  RequestedLessonOutput,
   SlideChartData,
   SourceAnalysis,
 } from '../types/lesson';
@@ -1495,13 +1502,14 @@ export async function apiAnalyzeFiles(
   );
 }
 
-type GeneratedPackageResult = {
-  lessonPlan: LessonPlan;
-  interactiveLesson: InteractiveLesson;
-  presentation: PresentationDeck;
-  questionBank: QuestionBankItem[];
+export type GeneratedPackageResult = {
+  lessonPlan?: LessonPlan;
+  interactiveLesson?: InteractiveLesson;
+  presentation?: PresentationDeck;
+  questionBank?: QuestionBankItem[];
   electronicCompetition?: ElectronicCompetition;
-  qualityAudit: QualityAudit;
+  educationalGame?: EducationalGame;
+  qualityAudit?: QualityAudit;
   tokensUsed: number;
 };
 
@@ -1674,6 +1682,7 @@ export async function apiGeneratePackage(
   options?: {
     signal?: AbortSignal;
     onProgress?: (update: AnalyzeProgressUpdate) => void;
+    requestedOutputs?: RequestedLessonOutput[];
   }
 ): Promise<GeneratedPackageResult> {
   const sanitized = sanitizeMetadataPayload(form);
@@ -1693,7 +1702,13 @@ export async function apiGeneratePackage(
     rawTextNotes: sanitized.rawTextNotes || '',
   };
 
-  const payload = JSON.stringify({ form: safeForm, analysis });
+  const payload = JSON.stringify({
+    form: safeForm,
+    analysis,
+    ...(options?.requestedOutputs && options.requestedOutputs.length > 0
+      ? { requestedOutputs: options.requestedOutputs }
+      : {}),
+  });
 
   const getErrStatus = (err: unknown): number | undefined =>
     typeof err === 'object' &&
@@ -2058,7 +2073,7 @@ export async function apiRegenerateItem<T>(params: {
   );
 }
 
-export async function apiGenerateCompetition(params: {
+export interface ApiGenerateCompetitionParams {
   title: string;
   subject: string;
   stage?: string;
@@ -2069,6 +2084,7 @@ export async function apiGenerateCompetition(params: {
   playMode: 'teams' | 'individual';
   questionCount: number;
   selectedTypes: CompetitionQuestionType[];
+  bloomLevels?: CompetitionBloomLevel[];
   assessmentFocus: AssessmentPurpose | 'balanced';
   defaultTimePerQuestion: number;
   enableSpeedBonus: boolean;
@@ -2078,8 +2094,47 @@ export async function apiGenerateCompetition(params: {
   objectives: string[];
   keyConcepts: string[];
   customInstruction?: string;
-}): Promise<{ competition: ElectronicCompetition; tokensUsed: number }> {
-  const payload = JSON.stringify(params);
+  enforceShariaStandards?: boolean;
+  hideReferenceDocuments?: boolean;
+}
+
+export function prepareCompetitionGenerationPayload(
+  params: ApiGenerateCompetitionParams
+): ApiGenerateCompetitionParams & {
+  bloomLevels: CompetitionBloomLevel[];
+  enforceShariaStandards: boolean;
+  hideReferenceDocuments: boolean;
+} {
+  const bloomLevels = normalizeCompetitionBloomLevels(params.bloomLevels);
+  const enforceShariaStandards = params.enforceShariaStandards !== false;
+  const hideReferenceDocuments = params.hideReferenceDocuments !== false;
+
+  const cleanText = (value: string): string =>
+    hideReferenceDocuments ? stripCompetitionReferenceDocumentMentions(value) : value.trim();
+
+  const cleanedInstruction = params.customInstruction
+    ? cleanText(params.customInstruction)
+    : undefined;
+
+  return {
+    ...params,
+    title: cleanText(params.title) || params.title.trim(),
+    subject: cleanText(params.subject) || params.subject.trim(),
+    bloomLevels,
+    enforceShariaStandards,
+    hideReferenceDocuments,
+    lessonSummary: cleanText(params.lessonSummary),
+    objectives: (params.objectives || []).map((o) => cleanText(o)).filter(Boolean),
+    keyConcepts: (params.keyConcepts || []).map((c) => cleanText(c)).filter(Boolean),
+    customInstruction: cleanedInstruction || undefined,
+  };
+}
+
+export async function apiGenerateCompetition(
+  params: ApiGenerateCompetitionParams
+): Promise<{ competition: ElectronicCompetition; tokensUsed: number }> {
+  const preparedParams = prepareCompetitionGenerationPayload(params);
+  const payload = JSON.stringify(preparedParams);
   return runTrackedAiCall(
     'generate-competition',
     'ai_generation',
@@ -2100,9 +2155,15 @@ export async function apiGenerateCompetition(params: {
         'تعذر توليد المسابقة الإلكترونية للدرس.'
       );
       recordDailyAiUsage(auth.currentUser?.uid, 'competition_game', data.tokensUsed);
-      return data;
+      return {
+        ...data,
+        competition: sanitizeCompetitionForStandards(data.competition),
+      };
     },
-    { questionCount: params.questionCount }
+    {
+      questionCount: preparedParams.questionCount,
+      bloomLevels: preparedParams.bloomLevels.length,
+    }
   );
 }
 

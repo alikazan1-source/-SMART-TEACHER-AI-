@@ -67,6 +67,11 @@ const generateCompetitionSchema = z.object({
     .min(1)
     .max(7),
   assessmentFocus: z.enum(['diagnostic', 'formative', 'summative', 'enrichment', 'balanced']).default('balanced'),
+  bloomLevels: z
+    .array(z.enum(['remember', 'understand', 'apply', 'analyze', 'evaluate', 'create']))
+    .min(1)
+    .max(6)
+    .optional(),
   defaultTimePerQuestion: z.coerce.number().min(10).max(180).default(30),
   enableSpeedBonus: z.boolean().default(true),
   enableLifelines: z.boolean().default(true),
@@ -75,6 +80,8 @@ const generateCompetitionSchema = z.object({
   objectives: z.array(z.string().max(300)).max(15).default([]),
   keyConcepts: z.array(z.string().max(250)).max(20).default([]),
   customInstruction: clampedOptionalString(600),
+  enforceShariaStandards: z.boolean().default(true),
+  hideReferenceDocuments: z.boolean().default(true),
 });
 
 const generateGameSchema = z.object({

@@ -160,7 +160,9 @@ const BACKUP_PROVIDERS: readonly ProviderDefinition[] = [
     priority: 2,
     getModels: () => {
       const custom = (process.env.GROQ_MODEL || '').trim();
-      return custom ? [custom, 'llama-3.3-70b-versatile'] : ['llama-3.3-70b-versatile', 'llama-3.1-8b-instant'];
+      return custom
+        ? [custom, 'llama-3.3-70b-versatile', 'qwen/qwen3-32b']
+        : ['llama-3.3-70b-versatile', 'qwen/qwen3-32b', 'llama-3.1-8b-instant'];
     },
     supportsJsonMode: true,
   },
@@ -177,7 +179,7 @@ const BACKUP_PROVIDERS: readonly ProviderDefinition[] = [
       const custom = (process.env.OPENROUTER_MODEL || '').trim();
       return custom
         ? [custom, 'openrouter/free']
-        : ['openrouter/free', 'meta-llama/llama-3.3-70b-instruct:free', 'google/gemma-3-27b-it:free'];
+        : ['openrouter/free', 'google/gemma-3-27b-it:free', 'qwen/qwen3-32b:free', 'meta-llama/llama-3.3-70b-instruct:free'];
     },
     supportsJsonMode: false,
   },
@@ -198,9 +200,37 @@ const BACKUP_PROVIDERS: readonly ProviderDefinition[] = [
   },
 ];
 
-// Per-provider cooldown tracker so exhausted/rate-limited backup providers are skipped immediately
+// Per-provider and per-model cooldown trackers so exhausted, 404, or rate-limited backup endpoints are skipped immediately
 const providerCooldownUntil = new Map<Exclude<AiProviderId, 'gemini'>, number>();
+const backupModelCooldownUntil = new Map<string, number>();
 let lastAiExecution: LastAiExecutionInfo | null = null;
+
+function backupModelKey(providerId: Exclude<AiProviderId, 'gemini'>, model: string): string {
+  return `${providerId}:${model}`;
+}
+
+function isBackupModelInCooldown(providerId: Exclude<AiProviderId, 'gemini'>, model: string): boolean {
+  const key = backupModelKey(providerId, model);
+  const until = backupModelCooldownUntil.get(key) || 0;
+  if (until <= Date.now()) {
+    backupModelCooldownUntil.delete(key);
+    return false;
+  }
+  return true;
+}
+
+function setBackupModelCooldown(
+  providerId: Exclude<AiProviderId, 'gemini'>,
+  model: string,
+  durationMs: number
+): void {
+  const key = backupModelKey(providerId, model);
+  const nextUntil = Date.now() + durationMs;
+  const current = backupModelCooldownUntil.get(key) || 0;
+  if (nextUntil > current) {
+    backupModelCooldownUntil.set(key, nextUntil);
+  }
+}
 
 function getProviderMetaById(providerId: AiProviderId): {
   shortName: string;
@@ -274,6 +304,7 @@ export function setBackupProviderCooldown(providerId: Exclude<AiProviderId, 'gem
 
 export function resetBackupProviderCooldownsForTest(): void {
   providerCooldownUntil.clear();
+  backupModelCooldownUntil.clear();
   lastAiExecution = null;
 }
 
@@ -583,12 +614,34 @@ export async function generateWithBackupProviders(
     ? [preferredEntry, ...baseCandidates.filter((e) => e.provider.id !== preferredEntry.provider.id)]
     : baseCandidates;
 
-  const perProviderTimeout = Math.max(15_000, Math.min(params.timeoutMs || 42_000, 55_000));
+  const totalBudgetMs = Math.max(20_000, Math.min(params.timeoutMs || 45_000, 60_000));
+  const startedAllAt = Date.now();
   let lastError: unknown;
 
   for (const { provider, apiKey } of candidates) {
-    const models = Array.from(new Set(provider.getModels().filter(Boolean)));
+    const allModels = Array.from(new Set(provider.getModels().filter(Boolean)));
+    const healthyModels = allModels.filter((m) => !isBackupModelInCooldown(provider.id, m));
+    // Skip providers whose every model already 404'd recently if another configured candidate exists
+    if (healthyModels.length === 0 && candidates.length > 1) {
+      continue;
+    }
+    const models = healthyModels.length > 0 ? healthyModels : allModels;
+
+    let providerNotFoundCount = 0;
+    let providerTimeoutCount = 0;
+
     for (const model of models) {
+      const remainingMs = totalBudgetMs - (Date.now() - startedAllAt);
+      if (remainingMs < 4_000 && lastError) {
+        break;
+      }
+      const perModelTimeout = Math.max(
+        10_000,
+        Math.min(
+          provider.id === 'openrouter' && model === 'openrouter/free' ? 16_000 : 28_000,
+          remainingMs
+        )
+      );
       const attemptStarted = Date.now();
       try {
         const result = await invokeOpenAiCompatibleProvider(
@@ -596,7 +649,7 @@ export async function generateWithBackupProviders(
           apiKey,
           model,
           params,
-          perProviderTimeout
+          perModelTimeout
         );
 
         recordAiProviderExecution({
@@ -637,11 +690,27 @@ export async function generateWithBackupProviders(
           setBackupProviderCooldown(provider.id, 60 * 60 * 1000);
           break; // Misconfigured key — skip remaining models on this provider
         }
-        if (status && status >= 500) {
+        if (status === 404 || status === 400) {
+          providerNotFoundCount += 1;
+          setBackupModelCooldown(provider.id, model, 60 * 60 * 1000);
+          continue;
+        }
+        if (!status) {
+          providerTimeoutCount += 1;
+          setBackupModelCooldown(provider.id, model, 3 * 60 * 1000);
+          continue;
+        }
+        if (status >= 500) {
           setBackupProviderCooldown(provider.id, 20 * 1000);
           // Try next model on provider if available, otherwise next provider
         }
       }
+    }
+
+    if (providerNotFoundCount > 0 && providerNotFoundCount >= models.length) {
+      setBackupProviderCooldown(provider.id, 30 * 60 * 1000);
+    } else if (providerTimeoutCount > 0 && providerTimeoutCount >= models.length) {
+      setBackupProviderCooldown(provider.id, 2 * 60 * 1000);
     }
   }
 

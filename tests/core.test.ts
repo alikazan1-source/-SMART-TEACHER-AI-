@@ -14,7 +14,54 @@ import {
   sanitizeExportFilename,
 } from '../src/services/pdfPrintCore';
 import JSZip from 'jszip';
+import { Packer } from 'docx';
+import { vi } from 'vitest';
 import { detectRevisionConflict } from '../src/services/syncOutboxService';
+import {
+  autoDistributeBareme,
+  buildDefaultOfficialPdfOptions,
+  buildOfficialCompetitionPrintHtml,
+} from '../src/services/competitionPdfExporter';
+import { buildOfficialCompetitionWordDocument } from '../src/services/competitionWordExporter';
+import {
+  clampClassSize,
+  computeStudentTaskProgress,
+} from '../src/utils/studentTaskProgressHelper';
+import {
+  categorizeExecutedProjects,
+  isAllOutputsSelected,
+  resolveInitialTabForOutputs,
+  toggleRequestedOutput,
+} from '../src/utils/lessonOutputsHelper';
+import {
+  createWorkspaceOpenGuard,
+  resolveInstantWorkspaceProject,
+} from '../src/utils/workspaceNavigationHelper';
+import { ALL_LESSON_OUTPUTS } from '../src/types/lesson';
+import {
+  COMPETITION_ACCREDITATION_STANDARDS,
+  COMPETITION_BLOOM_ORDER,
+  COMPETITION_STANDARDS_PROMPT_BLOCK,
+  evaluateCompetitionAccreditationMatrix,
+  hasReferenceDocumentMention,
+  sanitizeCompetitionForStandards,
+  stripCompetitionReferenceDocumentMentions,
+} from '../src/services/competitionStandards';
+import {
+  buildLocalCompetitionFromProject,
+  COMPETITION_BLOOM_LABELS,
+} from '../src/services/competitionService';
+import { prepareCompetitionGenerationPayload } from '../src/services/apiClient';
+import {
+  isGeminiModelInCooldown,
+  recordGeminiModelFailure,
+  resetGeminiModelCooldownsForTest,
+} from '../server/geminiService';
+import {
+  generateWithBackupProviders,
+  isBackupProviderInCooldown,
+  resetBackupProviderCooldownsForTest,
+} from '../server/aiFailoverProvider';
 import { generateTeacherReferralCode } from '../src/services/colleagueInviteService';
 import {
   buildSlideTransitionXml,
@@ -906,6 +953,831 @@ describe('Interactive Flashcard Study Mode — Lesson Plan Key Concept Extractio
     expect(termIds).toEqual(defIds);
   });
 });
+
+describe('Official Competition & Barème Word (.docx) Exporter', () => {
+  const sampleProject = {
+    id: 'proj_word_comp',
+    ownerId: 'u1',
+    title: 'سيرة النبي محمد صلى الله عليه وسلم ومكارم الأخلاق',
+    subject: 'التربية الدينية الإسلامية',
+    grade: 'الصف السابع',
+    durationMinutes: 45,
+    language: 'ar',
+    requestedSlides: 8,
+    status: 'ready',
+    isShared: false,
+    revisionCount: 1,
+  } as unknown as LessonProject;
+
+  const sampleCompetition = {
+    id: 'comp_word_1',
+    title: 'مسابقة مكارم الأخلاق في سيرة الرسول صلى الله عليه وسلم',
+    subtitle: 'تقييم تربوي شامل',
+    format: 'quiz_arena',
+    playMode: 'teams',
+    defaultTimePerQuestion: 30,
+    enableSpeedBonus: true,
+    teams: [
+      { id: 't1', name: 'الفرقان', color: '#0B1F3A' },
+      { id: 't2', name: 'النور', color: '#C6A253' },
+    ],
+    questions: [
+      {
+        id: 'q1',
+        type: 'single_choice',
+        prompt: 'من أخلاق النبي محمد صلى الله عليه وسلم في التعامل مع الناس:',
+        bloomLevel: 'understand',
+        assessmentPurpose: 'conceptual',
+        timeLimitSec: 30,
+        points: 100,
+        options: ['الصدق والأمانة', 'القسوة والشدة', 'الإهمال', 'التسرع'],
+        correctIndex: 0,
+        feedback: 'اتّصف الرسول صلى الله عليه وسلم بالصدق والأمانة قبل البعثة وبعدها.',
+        origin: 'source',
+      },
+      {
+        id: 'q2',
+        type: 'true_false_justify',
+        prompt: 'الصدق يهدي إلى البر ويقوّي أواصر الثقة في المجتمع.',
+        bloomLevel: 'analyze',
+        assessmentPurpose: 'reasoning',
+        timeLimitSec: 30,
+        points: 100,
+        statementIsTrue: true,
+        justificationPrompt: 'علّل إجابتك بمثال من حياة الطالب المدرسية.',
+        modelJustification: 'لأن الطالب الصادق يكسب محبة معلميه وزملائه ويحفظ أمانة الصف.',
+        feedback: 'الصدق أساس بناء المجتمع المتماسك.',
+        origin: 'source',
+      },
+      {
+        id: 'q3',
+        type: 'matching',
+        prompt: 'صل القيمة الأخلاقية بمعناها المناسب:',
+        bloomLevel: 'apply',
+        assessmentPurpose: 'application',
+        timeLimitSec: 40,
+        points: 100,
+        matchingPairs: [
+          { left: 'الإخلاص', right: 'قصد وجه الله تعالى وحده' },
+          { left: 'الأمانة', right: 'حفظ الحقوق وأداؤها لأهلها' },
+        ],
+        feedback: 'أحسنت في الربط بين القيمة ومعناها.',
+        origin: 'source',
+      },
+    ],
+    createdAt: '2026-12-14T00:00:00.000Z',
+    updatedAt: '2026-12-14T00:00:00.000Z',
+  } as any;
+
+  it('builds a valid editable .docx containing Student Copy, Answer Key, Barème table, and Twelver salutation enforcement', async () => {
+    const baseOpts = buildDefaultOfficialPdfOptions(
+      sampleProject,
+      sampleCompetition,
+      'ar',
+      'ثانوية المصطفى'
+    );
+
+    const doc = await buildOfficialCompetitionWordDocument(sampleCompetition, 'ar', {
+      ...baseOpts,
+      variant: 'both',
+      templateId: 'official_classic',
+      showAssociationLogo: false,
+      secondarySchoolLogoUrl: '',
+      includeTeacherNotesBox: true,
+      includePedagogicalFeedback: true,
+      includePageFooter: true,
+    });
+
+    const buffer = await Packer.toBuffer(doc);
+    expect(buffer.byteLength).toBeGreaterThan(2000);
+
+    const zip = await JSZip.loadAsync(buffer);
+    const documentXml = await zip.file('word/document.xml')?.async('string');
+    expect(documentXml).toBeTruthy();
+
+    // Contains RTL bidi markers, header, question prompts, Answer Key, and Barème summary
+    expect(documentXml).toContain('w:bidi');
+    expect(documentXml).toContain('جمعية التعليم الديني الإسلامي');
+    expect(documentXml).toContain('المجموع الكلّي لعلامات المسابقة');
+    expect(documentXml).toContain('الصدق يهدي إلى البر');
+    expect(documentXml).toContain('الإخلاص');
+
+    // Matches Official PDF Competition & Barème palette & structure 1:1
+    expect(documentXml).toContain('14532D');
+    expect(documentXml).toContain('EDF7F0');
+    expect(documentXml).toContain('F0F8F2');
+    expect(documentXml).toContain('A61C1C');
+    expect(documentXml).toContain('العلامة المستحقة');
+    expect(documentXml).toContain('الموضوع:');
+    expect(documentXml).toContain('العبارة والتصحيح');
+    expect(documentXml).toContain('الإشارة');
+    expect(documentXml).toContain('العمود (أ)');
+    expect(documentXml).toContain('الرمز');
+    expect(documentXml).toContain('العمود (ب)');
+    expect(documentXml).toContain('جدول باريم العلامة وتوزيع المهارات المعرفية');
+    expect(documentXml).toContain('مصفوفة اعتماد المسابقة التربوية');
+
+    // Enforces «صلى الله عليه وآله وسلم» and eliminates non-canonical salutation
+    expect(documentXml).toContain('صلى الله عليه وآله وسلم');
+    expect(documentXml).not.toContain('صلى الله عليه وسلم');
+  });
+
+  it('omits Answer Key and Barème summary sections when exporting student-only copy', async () => {
+    const baseOpts = buildDefaultOfficialPdfOptions(sampleProject, sampleCompetition, 'ar');
+    const doc = await buildOfficialCompetitionWordDocument(sampleCompetition, 'ar', {
+      ...baseOpts,
+      variant: 'student',
+      templateId: 'official_classic',
+      showAssociationLogo: false,
+      secondarySchoolLogoUrl: '',
+      includeTeacherNotesBox: false,
+      includePedagogicalFeedback: false,
+      includePageFooter: true,
+    });
+
+    const buffer = await Packer.toBuffer(doc);
+    const zip = await JSZip.loadAsync(buffer);
+    const documentXml = await zip.file('word/document.xml')?.async('string');
+    expect(documentXml).toBeTruthy();
+
+    expect(documentXml).toContain('جمعية التعليم الديني الإسلامي');
+    expect(documentXml).toContain('الصدق يهدي إلى البر');
+    expect(documentXml).not.toContain('المجموع الكلّي لعلامات المسابقة');
+    expect(documentXml).not.toContain('اتّصف الرسول');
+  });
+});
+
+describe('AI Quota Cooldown & Backup Provider 404 Failover Resilience', () => {
+  beforeEach(() => {
+    resetGeminiModelCooldownsForTest();
+    resetBackupProviderCooldownsForTest();
+  });
+
+  it('isolates daily-quota 429 cooldown to the exhausted Gemini model while keeping gemini-3.5-flash-lite healthy', () => {
+    expect(isGeminiModelInCooldown('gemini-4-hydrogen')).toBe(false);
+    expect(isGeminiModelInCooldown('gemini-3.5-flash-lite')).toBe(false);
+
+    recordGeminiModelFailure(
+      'gemini-4-hydrogen',
+      new Error(
+        '429 RESOURCE_EXHAUSTED GenerateRequestsPerDayPerProjectPerModel-FreeTier limit: 20 retryDelay:"61822s"'
+      )
+    );
+
+    expect(isGeminiModelInCooldown('gemini-4-hydrogen')).toBe(true);
+    expect(isGeminiModelInCooldown('gemini-3.5-flash-lite')).toBe(false);
+  });
+
+  it('cools down backup providers returning HTTP 404 across all models and skips them on subsequent failovers', async () => {
+    const prevGroq = process.env.GROQ_API_KEY;
+    const prevOpenRouter = process.env.OPENROUTER_API_KEY;
+    const prevOpenAi = process.env.OPENAI_API_KEY;
+    process.env.GROQ_API_KEY = 'gsk_test_key_for_unit_test_12345';
+    delete process.env.OPENROUTER_API_KEY;
+    process.env.OPENAI_API_KEY = 'sk-test-openai-key-for-unit-test-12345';
+
+    const calls: string[] = [];
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = String(input);
+      calls.push(url);
+      if (url.includes('api.groq.com')) {
+        return new Response(JSON.stringify({ error: { message: 'model_not_found' } }), {
+          status: 404,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      return new Response(
+        JSON.stringify({
+          choices: [{ message: { content: '{"ok":true}' } }],
+          usage: { total_tokens: 42 },
+        }),
+        {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        }
+      );
+    });
+
+    try {
+      const first = await generateWithBackupProviders({
+        taskName: 'test_404_failover_1',
+        prompt: 'Return JSON',
+        expectJson: true,
+      });
+      expect(first.providerId).toBe('openai');
+      expect(isBackupProviderInCooldown('groq')).toBe(true);
+
+      const groqCallsAfterFirst = calls.filter((u) => u.includes('api.groq.com')).length;
+      expect(groqCallsAfterFirst).toBeGreaterThan(0);
+
+      // Second call must skip Groq completely and go straight to OpenAI
+      const second = await generateWithBackupProviders({
+        taskName: 'test_404_failover_2',
+        prompt: 'Return JSON',
+        expectJson: true,
+      });
+      expect(second.providerId).toBe('openai');
+      expect(calls.filter((u) => u.includes('api.groq.com')).length).toBe(groqCallsAfterFirst);
+    } finally {
+      fetchSpy.mockRestore();
+      if (prevGroq === undefined) delete process.env.GROQ_API_KEY;
+      else process.env.GROQ_API_KEY = prevGroq;
+      if (prevOpenRouter === undefined) delete process.env.OPENROUTER_API_KEY;
+      else process.env.OPENROUTER_API_KEY = prevOpenRouter;
+      if (prevOpenAi === undefined) delete process.env.OPENAI_API_KEY;
+      else process.env.OPENAI_API_KEY = prevOpenAi;
+    }
+  });
+});
+
+describe('5 Religious Competition Accreditation Standards, Revised Bloom Weighting & Zero-Reference-Document Rule', () => {
+  it('strips all Arabic & English uploaded/reference-document and page citations while enforcing Twelver salutation', () => {
+    const rawAr =
+      'بحسب النص المرفوع (ص 14)، حدّد أثر الصدق في سيرة النبي محمد صلى الله عليه وسلم كما ورد في المستند المرجعي.';
+    expect(hasReferenceDocumentMention(rawAr)).toBe(true);
+
+    const cleanedAr = stripCompetitionReferenceDocumentMentions(rawAr);
+    expect(cleanedAr).not.toContain('النص المرفوع');
+    expect(cleanedAr).not.toContain('المستند المرجعي');
+    expect(cleanedAr).not.toContain('ص 14');
+    expect(cleanedAr).toContain('حدّد أثر الصدق');
+    expect(cleanedAr).toContain('صلى الله عليه وآله وسلم');
+    expect(cleanedAr).not.toContain('صلى الله عليه وسلم');
+    expect(hasReferenceDocumentMention(cleanedAr)).toBe(false);
+
+    const rawEn = 'According to the uploaded document, identify the core ethical value.';
+    expect(hasReferenceDocumentMention(rawEn)).toBe(true);
+    const cleanedEn = stripCompetitionReferenceDocumentMentions(rawEn);
+    expect(cleanedEn).not.toMatch(/uploaded document/i);
+    expect(cleanedEn).toContain('identify the core ethical value');
+  });
+
+  it('weights Barème marks fairly by Revised Bloom cognitive depth (evaluate/analyze > remember) with exact target sum', () => {
+    const questions: any[] = [
+      {
+        id: 'q_rem',
+        type: 'single_choice',
+        bloomLevel: 'remember',
+        difficulty: 'easy',
+        points: 100,
+        prompt: 'حدّد تعريف الإخلاص.',
+      },
+      {
+        id: 'q_und',
+        type: 'single_choice',
+        bloomLevel: 'understand',
+        difficulty: 'easy',
+        points: 150,
+        prompt: 'بيّن الفرق بين الصدق والأمانة.',
+      },
+      {
+        id: 'q_ana',
+        type: 'case_scenario',
+        bloomLevel: 'analyze',
+        difficulty: 'hard',
+        points: 250,
+        prompt: 'حلّل الموقف وحدّد القرار الصحيح مع التعليل.',
+      },
+      {
+        id: 'q_eva',
+        type: 'case_scenario',
+        bloomLevel: 'evaluate',
+        difficulty: 'hard',
+        points: 300,
+        prompt: 'قيّم التصرف الأخلاقي المذكور مبديًا رأيك المعلّل.',
+      },
+    ];
+
+    const bareme = autoDistributeBareme(questions, 20, true);
+    const total = Object.values(bareme).reduce((s, e) => s + e.marks, 0);
+    expect(total).toBe(20);
+    expect(bareme.q_eva.marks).toBeGreaterThan(bareme.q_rem.marks);
+    expect(bareme.q_ana.marks).toBeGreaterThan(bareme.q_rem.marks);
+    expect(bareme.q_eva.subBreakdown).toContain('تُقبل الصياغة المكافئة');
+  });
+
+  it('audits all 5 accreditation dimensions, flags reference-document leaks, and passes cleanly after sanitization + PDF export', () => {
+    const leakyCompetition: any = {
+      id: 'comp_std_1',
+      title: 'مسابقة الصدق والأمانة وفق المستند المرجعي',
+      subtitle: 'تقييم تربوي شامل',
+      format: 'quiz_arena',
+      playMode: 'teams',
+      defaultTimePerQuestion: 30,
+      enableSpeedBonus: true,
+      enableLifelines: true,
+      enableSoundEffects: true,
+      showInstantFeedback: true,
+      passingPercentage: 70,
+      teams: [
+        { id: 't1', name: 'الفريق الأول', color: '#0B1F3A' },
+        { id: 't2', name: 'الفريق الثاني', color: '#A58032' },
+      ],
+      questions: [
+        {
+          id: 's1',
+          type: 'single_choice',
+          category: 'المفاهيم والعقيدة',
+          bloomLevel: 'remember',
+          assessmentPurpose: 'formative',
+          difficulty: 'easy',
+          points: 100,
+          timeLimitSeconds: 25,
+          prompt: 'بحسب النص المرفوع، حدّد معنى الأمانة في الإسلام:',
+          options: ['حفظ الحقوق وأداؤها', 'التهاون بالمسؤولية', 'الإهمال', 'التأجيل'],
+          correctIndex: 0,
+          pedagogicalFeedback: 'الأمانة قيمة أساسية تشمل حفظ الحقوق المادية والمعنوية.',
+          pageRef: 'ص 12',
+          origin: 'source',
+        },
+        {
+          id: 's2',
+          type: 'case_scenario',
+          category: 'القيم والسلوك اليومي',
+          bloomLevel: 'evaluate',
+          assessmentPurpose: 'summative',
+          difficulty: 'hard',
+          points: 300,
+          timeLimitSeconds: 50,
+          scenarioContext: 'عثر طالب في ساحة المدرسة على محفظة نقود ولم يره أحد.',
+          prompt: 'قيّم التصرف الأمثل في هذا الموقف وبيّن أثر الصدق والأمانة في الثقة المجتمعية:',
+          options: ['تسليمها لإدارة المدرسة فورًا', 'أخذها لنفسه', 'تركها في مكانها', 'إخفاؤها'],
+          correctIndex: 0,
+          pedagogicalFeedback: 'تُقبل أي صياغة سليمة تبرز المبادرة إلى ردّ الأمانة وتعزيز الثقة.',
+          origin: 'source',
+        },
+        {
+          id: 's3',
+          type: 'true_false_justify',
+          category: 'النصوص الشرعية',
+          bloomLevel: 'analyze',
+          assessmentPurpose: 'formative',
+          difficulty: 'medium',
+          points: 250,
+          timeLimitSeconds: 45,
+          prompt: 'علّل: الصدق في القول والعمل يبني الثقة داخل الأسرة والمدرسة.',
+          isTrue: true,
+          justification: 'لأن الصدق يمنع التنازع ويشيع الطمأنينة بين الناس.',
+          pedagogicalFeedback: 'التعليل يربط القيمة الدينية بأثرها الاجتماعي المباشر.',
+          origin: 'source',
+        },
+      ],
+    };
+
+    const leakyAudit = evaluateCompetitionAccreditationMatrix(leakyCompetition);
+    expect(leakyAudit.referenceDocumentLeakCount).toBeGreaterThan(0);
+    expect(leakyAudit.isAccreditedReady).toBe(false);
+
+    const cleaned = sanitizeCompetitionForStandards(leakyCompetition);
+    const cleanAudit = evaluateCompetitionAccreditationMatrix(cleaned);
+    expect(cleanAudit.referenceDocumentLeakCount).toBe(0);
+    expect(cleanAudit.dimensions).toHaveLength(6);
+    expect(cleanAudit.isAccreditedReady).toBe(true);
+    expect(cleaned.questions[0].pageRef).toBeUndefined();
+
+    // PDF print HTML also enforces sanitization and includes Unified Rubric + 5-Dimension Matrix
+    const pdfOpts = buildDefaultOfficialPdfOptions(
+      { id: 'p1', title: 'الصدق والأمانة', subject: 'التربية الدينية', grade: 'الصف السابع' } as any,
+      leakyCompetition,
+      'ar'
+    );
+    const html = buildOfficialCompetitionPrintHtml(leakyCompetition, 'ar', {
+      ...pdfOpts,
+      variant: 'both',
+    });
+    expect(html).not.toContain('النص المرفوع');
+    expect(html).not.toContain('المستند المرجعي');
+    expect(html).toContain('سلّم التصحيح الموحّد ومبدأ الإنصاف التربوي');
+    expect(html).toContain('مصفوفة اعتماد المسابقة التربوية');
+  });
+
+  it('sanitizes outgoing apiClient competition requests, enforces canonical 6-level Bloom order, and strips reference mentions', () => {
+    const prepared = prepareCompetitionGenerationPayload({
+      title: 'درس الصدق في سيرة النبي صلى الله عليه وسلم وفق المستند المرجعي',
+      subject: 'التربية الدينية الإسلامية',
+      language: 'ar',
+      format: 'quiz_arena',
+      playMode: 'teams',
+      questionCount: 8,
+      selectedTypes: ['single_choice', 'case_scenario', 'true_false_justify'],
+      bloomLevels: ['create', 'remember', 'analyze', 'understand', 'evaluate', 'apply'],
+      assessmentFocus: 'balanced',
+      defaultTimePerQuestion: 30,
+      enableSpeedBonus: true,
+      enableLifelines: true,
+      teamNames: ['فريق النور', 'فريق المعرفة'],
+      lessonSummary:
+        'بحسب النص المرفوع (ص 14)، كان النبي محمد صلى الله عليه وسلم معروفًا بالصادق الأمين قبل البعثة.',
+      objectives: ['استنادًا إلى الملف المرفق، أن يبيّن الطالب أثر الصدق في المجتمع.'],
+      keyConcepts: ['الصدق: مطابقة القول للواقع كما ورد في المستند المرجعي.'],
+      customInstruction: 'ركّز على أسئلة التحليل والتقويم من النص المرفوع.',
+    });
+
+    expect(prepared.bloomLevels).toEqual([...COMPETITION_BLOOM_ORDER]);
+    expect(prepared.enforceShariaStandards).toBe(true);
+    expect(prepared.hideReferenceDocuments).toBe(true);
+    expect(prepared.title).toContain('صلى الله عليه وآله وسلم');
+    expect(prepared.title).not.toContain('المستند المرجعي');
+    expect(prepared.lessonSummary).toContain('صلى الله عليه وآله وسلم');
+    expect(prepared.lessonSummary).not.toContain('النص المرفوع');
+    expect(prepared.lessonSummary).not.toContain('ص 14');
+    expect(prepared.objectives[0]).not.toContain('الملف المرفق');
+    expect(prepared.keyConcepts[0]).not.toContain('المستند المرجعي');
+    expect(prepared.customInstruction).not.toContain('النص المرفوع');
+  });
+
+  it('exposes all 6 Arabic Revised Bloom labels and respects requested bloomLevels in buildLocalCompetitionFromProject with zero pageRef', () => {
+    expect(COMPETITION_BLOOM_ORDER.map((lvl) => COMPETITION_BLOOM_LABELS[lvl].ar)).toEqual([
+      'التذكّر',
+      'الفهم',
+      'التطبيق',
+      'التحليل',
+      'التقويم',
+      'الإبداع',
+    ]);
+
+    const mockProject: any = {
+      id: 'proj_bloom_local',
+      ownerId: 'u1',
+      title: 'الأمانة والصدق',
+      subject: 'التربية الدينية الإسلامية',
+      grade: 'الصف الثامن',
+      language: 'ar',
+      questionBank: [
+        {
+          id: 'qb1',
+          type: 'mcq',
+          bloomLevel: 'remember',
+          difficulty: 'easy',
+          question: 'بحسب النص المرفوع (ص 9)، ما لقب النبي صلى الله عليه وسلم قبل البعثة؟',
+          options: ['الصادق الأمين', 'الكريم', 'الشجاع', 'الحليم'],
+          answer: 'الصادق الأمين',
+          explanation: 'لقّبه أهل مكة بالصادق الأمين قبل البعثة.',
+          pageRef: 'ص 9',
+          origin: 'source',
+        },
+        {
+          id: 'qb2',
+          type: 'mcq',
+          bloomLevel: 'remember',
+          difficulty: 'easy',
+          question: 'في المستند المرجعي، ما أثر الأمانة في المجتمع؟',
+          options: ['تعزيز الثقة والتكافل', 'نشر الخلاف', 'ضعف العلاقات', 'التساهل'],
+          answer: 'تعزيز الثقة والتكافل',
+          explanation: 'الأمانة تقوّي الثقة بين أفراد المجتمع.',
+          pageRef: 'ص 10',
+          origin: 'source',
+        },
+        {
+          id: 'qb3',
+          type: 'mcq',
+          bloomLevel: 'remember',
+          difficulty: 'easy',
+          question: 'اختر السلوك الدال على حفظ الأمانة في المدرسة:',
+          options: ['ردّ الأشياء لأصحابها', 'إخفاء الأخطاء', 'إهمال الواجب', 'التأخير'],
+          answer: 'ردّ الأشياء لأصحابها',
+          explanation: 'ردّ الحقوق والأغراض لأصحابها تطبيق عملي للأمانة.',
+          pageRef: 'ص 11',
+          origin: 'source',
+        },
+      ],
+    };
+
+    const built = buildLocalCompetitionFromProject(mockProject, {
+      format: 'quiz_arena',
+      playMode: 'teams',
+      selectedTypes: ['single_choice'],
+      bloomLevels: ['understand', 'apply', 'analyze', 'evaluate', 'create'],
+      assessmentFocus: 'balanced',
+      defaultTimePerQuestion: 30,
+      enableSpeedBonus: true,
+      enableLifelines: true,
+      teamNames: ['الفريق الأول', 'الفريق الثاني'],
+      lang: 'ar',
+      questionCount: 6,
+    });
+
+    expect(built.questions.length).toBeGreaterThan(0);
+    for (const q of built.questions) {
+      expect(q.bloomLevel).not.toBe('remember');
+      expect(q.pageRef).toBeUndefined();
+      expect(hasReferenceDocumentMention(q.prompt)).toBe(false);
+    }
+    expect(built.questions[0].prompt).toContain('صلى الله عليه وآله وسلم');
+    expect(built.questions[0].prompt).not.toContain('صلى الله عليه وسلم');
+  });
+
+  it('audits modern competency standards: 20-30%/70-80% Bloom split, item independence, double-negation & vague-verb guards', () => {
+    expect(COMPETITION_ACCREDITATION_STANDARDS).toHaveLength(6);
+    expect(COMPETITION_ACCREDITATION_STANDARDS.some((s) => s.id === 'competency_situation')).toBe(
+      true
+    );
+    expect(COMPETITION_STANDARDS_PROMPT_BLOCK).toContain('20–30%');
+    expect(COMPETITION_STANDARDS_PROMPT_BLOCK).toContain('70–80%');
+    expect(COMPETITION_STANDARDS_PROMPT_BLOCK).toContain('وضعية مشكلة');
+    expect(COMPETITION_STANDARDS_PROMPT_BLOCK).toContain('النفي المزدوج');
+
+    const flawedCompetition: any = {
+      id: 'comp_flawed_comp',
+      title: 'مسابقة تجريبية',
+      subtitle: 'اختبار الكفايات',
+      format: 'quiz_arena',
+      playMode: 'teams',
+      defaultTimePerQuestion: 30,
+      enableSpeedBonus: true,
+      enableLifelines: true,
+      enableSoundEffects: true,
+      showInstantFeedback: true,
+      passingPercentage: 70,
+      teams: [{ id: 't1', name: 'الفريق الأول', color: '#0B1F3A' }],
+      questions: [
+        {
+          id: 'f1',
+          type: 'single_choice',
+          category: 'القيم',
+          bloomLevel: 'remember',
+          assessmentPurpose: 'formative',
+          difficulty: 'easy',
+          points: 100,
+          timeLimitSeconds: 25,
+          prompt: 'تكلّم عن الصدق بشكل عام.',
+          options: ['أ', 'ب', 'ج', 'د'],
+          correctIndex: 0,
+          pedagogicalFeedback: 'ملاحظة',
+          origin: 'source',
+        },
+        {
+          id: 'f2',
+          type: 'case_scenario',
+          category: 'المواقف',
+          bloomLevel: 'analyze',
+          assessmentPurpose: 'summative',
+          difficulty: 'hard',
+          points: 250,
+          timeLimitSeconds: 45,
+          scenarioContext: 'موقف يومي في المدرسة.',
+          prompt: 'بناءً على إجابتك في السؤال السابق، لماذا لا يمكن ألا يلتزم الطالب بالأمانة؟',
+          options: ['أ', 'ب', 'ج', 'د'],
+          correctIndex: 0,
+          pedagogicalFeedback: 'ملاحظة',
+          origin: 'source',
+        },
+      ],
+    };
+
+    const audit = evaluateCompetitionAccreditationMatrix(flawedCompetition);
+    expect(audit.chainedQuestionLeakCount).toBe(1);
+    expect(audit.doubleNegationCount).toBe(1);
+    expect(audit.vagueVerbCount).toBe(1);
+    expect(audit.lowerOrderPercentage).toBe(50);
+    expect(audit.higherOrderPercentage).toBe(50);
+    expect(audit.isAccreditedReady).toBe(false);
+    expect(audit.dimensions.find((d) => d.id === 'competency_situation')?.status).toBe('warning');
+    expect(audit.dimensions.find((d) => d.id === 'formulation')?.status).toBe('warning');
+  });
+});
+
+describe('Real-Time Student Task Completion Progress Tracker', () => {
+  const baseProject = {
+    id: 'proj_live_progress_1',
+    title: 'الصلاة عمود الدين',
+    subject: 'التربية الدينية',
+    electronicCompetition: {
+      questions: [{ id: 'q1' }, { id: 'q2' }, { id: 'q3' }],
+    },
+    educationalGame: {
+      memoryPairs: [{ id: 'm1' }, { id: 'm2' }],
+    },
+  } as unknown as LessonProject;
+
+  it('aggregates unique students, per-task completion rates, and overall progress across competition & game submissions', () => {
+    const submissions = [
+      {
+        id: 's1',
+        shareToken: 'tok_abc',
+        projectId: 'proj_live_progress_1',
+        studentName: 'زينب حسن',
+        activityType: 'competition' as const,
+        activityTitle: 'مسابقة الصلاة',
+        score: 450,
+        accuracyPct: 90,
+        totalItems: 3,
+        elapsedSeconds: 45,
+        createdAt: { seconds: 1700000100 },
+      },
+      {
+        id: 's2',
+        shareToken: 'tok_abc',
+        projectId: 'proj_live_progress_1',
+        studentName: '  زينب   حسن ',
+        activityType: 'game' as const,
+        activityTitle: 'لعبة الذاكرة',
+        score: 300,
+        accuracyPct: 80,
+        totalItems: 2,
+        elapsedSeconds: 32,
+        createdAt: { seconds: 1700000200 },
+      },
+      {
+        id: 's3',
+        shareToken: 'tok_abc',
+        projectId: 'proj_live_progress_1',
+        studentName: 'علي محمد',
+        activityType: 'competition' as const,
+        activityTitle: 'مسابقة الصلاة',
+        score: 250,
+        accuracyPct: 70,
+        totalItems: 3,
+        elapsedSeconds: 60,
+        createdAt: { seconds: 1700000300 },
+      },
+    ];
+
+    const summary = computeStudentTaskProgress(baseProject, submissions, 4, 'ar');
+
+    expect(summary.targetClassSize).toBe(4);
+    expect(summary.availableTasks).toHaveLength(2);
+    expect(summary.uniqueStudentsCount).toBe(2);
+    expect(summary.fullyCompletedStudentsCount).toBe(1);
+    expect(summary.inProgressStudentsCount).toBe(1);
+    expect(summary.participationPercent).toBe(50);
+    // 3 completed task slots (Zainab: 2, Ali: 1) out of 4 * 2 = 8 slots => 38%
+    expect(summary.overallCompletionPercent).toBe(38);
+    expect(summary.avgAccuracyPct).toBe(80);
+    // Most recent submitter appears first
+    expect(summary.students[0].studentName).toBe('علي محمد');
+    expect(summary.students[1].status).toBe('complete');
+    expect(summary.students[1].completedCompetition).toBe(true);
+    expect(summary.students[1].completedGame).toBe(true);
+  });
+
+  it('clamps target class size safely and handles empty submissions cleanly', () => {
+    expect(clampClassSize(0)).toBe(25);
+    expect(clampClassSize(999)).toBe(200);
+    expect(clampClassSize('30')).toBe(30);
+
+    const empty = computeStudentTaskProgress(baseProject, [], 20, 'en');
+    expect(empty.uniqueStudentsCount).toBe(0);
+    expect(empty.overallCompletionPercent).toBe(0);
+    expect(empty.avgAccuracyPct).toBe(0);
+  });
+});
+
+describe('Selective Lesson Deliverables & Categorized Executed Projects Hub', () => {
+  it('supports 1-click single output focus from All, multi-output combinations, and prevents empty selection', () => {
+    expect(isAllOutputsSelected(ALL_LESSON_OUTPUTS)).toBe(true);
+
+    const onlyDeck = toggleRequestedOutput(ALL_LESSON_OUTPUTS, 'presentation');
+    expect(onlyDeck).toEqual(['presentation']);
+    expect(resolveInitialTabForOutputs(onlyDeck)).toBe('presentation');
+
+    expect(toggleRequestedOutput(onlyDeck, 'presentation')).toEqual(['presentation']);
+
+    const deckAndGame = toggleRequestedOutput(onlyDeck, 'game');
+    expect(deckAndGame).toEqual(['presentation', 'game']);
+    expect(resolveInitialTabForOutputs(deckAndGame)).toBe('hub');
+
+    expect(toggleRequestedOutput(deckAndGame, 'all')).toEqual(ALL_LESSON_OUTPUTS);
+    expect(resolveInitialTabForOutputs(['plan'])).toBe('plan');
+    expect(resolveInitialTabForOutputs(['questions'])).toBe('competition');
+    expect(resolveInitialTabForOutputs(['game'])).toBe('game');
+  });
+
+  it('categorizes partial and full executed projects cleanly across headings and skips archived projects', () => {
+    const planOnlyProject = {
+      id: 'proj_plan_only',
+      ownerId: 'u1',
+      title: 'درس التوحيد',
+      subject: 'التربية الدينية',
+      stage: 'المرحلة المتوسطة',
+      grade: 'الصف السابع',
+      semester: 'الفصل الأول',
+      durationMinutes: 40,
+      studentLevel: 'متوسط',
+      language: 'ar' as const,
+      lessonType: 'عقيدة',
+      requestedSlides: 12,
+      interactivityLevel: 'متوسط',
+      teachingStyle: 'التعلم النشط',
+      status: 'ready' as const,
+      isShared: false,
+      revisionCount: 1,
+      createdAt: '2026-10-01T10:00:00Z',
+      updatedAt: '2026-10-01T10:00:00Z',
+      isLightweightIndex: true,
+      indexSummary: {
+        hasLessonPlan: true,
+        planRowsCount: 5,
+        hasInteractive: false,
+        stagesCount: 0,
+        slidesCount: 0,
+        questionsCount: 0,
+        hasCompetition: false,
+        competitionCount: 0,
+        hasGame: false,
+        hasReel: false,
+        reelScenesCount: 0,
+        conceptsCount: 0,
+        quotesCount: 0,
+      },
+    };
+
+    const gameAndDeckProject = {
+      ...planOnlyProject,
+      id: 'proj_deck_game',
+      title: 'درس الصدق والأمانة',
+      indexSummary: {
+        hasLessonPlan: false,
+        planRowsCount: 0,
+        hasInteractive: false,
+        stagesCount: 0,
+        slidesCount: 14,
+        questionsCount: 8,
+        hasCompetition: true,
+        competitionCount: 6,
+        hasGame: true,
+        hasReel: false,
+        reelScenesCount: 0,
+        conceptsCount: 4,
+        quotesCount: 2,
+      },
+    };
+
+    const archivedProject = {
+      ...planOnlyProject,
+      id: 'proj_archived',
+      status: 'archived' as const,
+    };
+
+    const groups = categorizeExecutedProjects(
+      [planOnlyProject, gameAndDeckProject, archivedProject] as unknown as Parameters<
+        typeof categorizeExecutedProjects
+      >[0],
+      'ar'
+    );
+
+    const byId = new Map(groups.map((g) => [g.id, g]));
+    expect(byId.get('plan')?.items.map((i) => i.project.id)).toEqual(['proj_plan_only']);
+    expect(byId.get('presentation')?.items.map((i) => i.project.id)).toEqual(['proj_deck_game']);
+    expect(byId.get('competition')?.items.map((i) => i.project.id)).toEqual(['proj_deck_game']);
+    expect(byId.get('questions')?.items.map((i) => i.project.id)).toEqual(['proj_deck_game']);
+    expect(byId.get('game')?.items.map((i) => i.project.id)).toEqual(['proj_deck_game']);
+    expect(byId.get('reel')?.items).toHaveLength(0);
+  });
+});
+
+describe('Instant Open in Workspace Navigation & Active State Guard', () => {
+  it('resolves the richest in-memory project immediately without waiting on cloud hydration', () => {
+    const lightStub = {
+      id: 'proj_1',
+      title: 'درس الوضوء',
+      isLightweightIndex: true,
+    } as unknown as Parameters<typeof resolveInstantWorkspaceProject>[0];
+
+    const fullInMemory = {
+      id: 'proj_1',
+      title: 'درس الوضوء',
+      isLightweightIndex: false,
+      lessonPlan: { objectives: [] },
+    } as unknown as Parameters<typeof resolveInstantWorkspaceProject>[0];
+
+    const fromMemory = resolveInstantWorkspaceProject(lightStub, [fullInMemory]);
+    expect(fromMemory.instantProject).toBe(fullInMemory);
+    expect(fromMemory.needsBackgroundHydration).toBe(false);
+
+    const previewFallback = {
+      id: 'proj_1',
+      title: 'درس الوضوء (معاينة)',
+      isLightweightIndex: false,
+    } as unknown as Parameters<typeof resolveInstantWorkspaceProject>[0];
+
+    const fromFallback = resolveInstantWorkspaceProject(lightStub, [], previewFallback);
+    expect(fromFallback.instantProject).toBe(previewFallback);
+    expect(fromFallback.needsBackgroundHydration).toBe(true);
+
+    const fromStubOnly = resolveInstantWorkspaceProject(lightStub, []);
+    expect(fromStubOnly.instantProject).toBe(lightStub);
+    expect(fromStubOnly.needsBackgroundHydration).toBe(true);
+  });
+
+  it('cancels stale async hydrations when switching lessons rapidly or leaving workspace', () => {
+    const guard = createWorkspaceOpenGuard();
+    const tokenA = guard.begin('lesson_A');
+    expect(guard.isCurrent(tokenA, 'lesson_A')).toBe(true);
+
+    const tokenB = guard.begin('lesson_B');
+    expect(guard.isCurrent(tokenA, 'lesson_A')).toBe(false);
+    expect(guard.isCurrent(tokenB, 'lesson_B')).toBe(true);
+    expect(guard.isCurrent(tokenB, 'lesson_A')).toBe(false);
+
+    guard.cancel();
+    expect(guard.isCurrent(tokenB, 'lesson_B')).toBe(false);
+  });
+});
+
+
+
+
 
 
 

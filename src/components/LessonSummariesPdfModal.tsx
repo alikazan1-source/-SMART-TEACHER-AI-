@@ -19,6 +19,7 @@ import {
   buildLessonSummariesReportHtml,
   downloadLessonSummariesPdfReport,
   printLessonSummariesReport,
+  type LessonSummariesPdfExportResult,
 } from '../services/lessonSummariesReportExporter';
 import {
   loadSavedPdfWatermarkConfig,
@@ -36,6 +37,7 @@ interface LessonSummariesPdfModalProps {
   teacherName?: string;
   schoolName?: string;
   schoolLogoUrl?: string;
+  onExportSuccess?: (result: LessonSummariesPdfExportResult) => void;
   onClose: () => void;
 }
 
@@ -49,6 +51,7 @@ export const LessonSummariesPdfModal: React.FC<LessonSummariesPdfModalProps> = (
   teacherName = '',
   schoolName = '',
   schoolLogoUrl = '',
+  onExportSuccess,
   onClose,
 }) => {
   const isRtl = lang === 'ar';
@@ -66,6 +69,7 @@ export const LessonSummariesPdfModal: React.FC<LessonSummariesPdfModalProps> = (
   );
   const [busyAction, setBusyAction] = useState<'pdf' | 'print' | null>(null);
   const [doneNotice, setDoneNotice] = useState('');
+  const [localToast, setLocalToast] = useState<LessonSummariesPdfExportResult | null>(null);
 
   useEffect(() => {
     if (!open) return;
@@ -73,7 +77,14 @@ export const LessonSummariesPdfModal: React.FC<LessonSummariesPdfModalProps> = (
     setTemplateId(loadSavedDocumentExportTemplate());
     setWatermark(loadSavedPdfWatermarkConfig());
     setDoneNotice('');
+    setLocalToast(null);
   }, [open, hasNarrowedFilter]);
+
+  useEffect(() => {
+    if (!localToast) return;
+    const timer = window.setTimeout(() => setLocalToast(null), 6500);
+    return () => window.clearTimeout(timer);
+  }, [localToast]);
 
   useEffect(() => {
     if (!open) return;
@@ -155,12 +166,19 @@ export const LessonSummariesPdfModal: React.FC<LessonSummariesPdfModalProps> = (
     setBusyAction('pdf');
     setDoneNotice('');
     try {
-      await downloadLessonSummariesPdfReport(reportOptions);
-      setDoneNotice(
-        isRtl
-          ? `تم تنزيل تقرير ملخصات ${targetProjects.length} درسًا بصيغة PDF بنجاح.`
-          : `Downloaded combined PDF report for ${targetProjects.length} lessons.`
-      );
+      const result = await downloadLessonSummariesPdfReport(reportOptions);
+      if (result) {
+        setDoneNotice(
+          isRtl
+            ? `تم تنزيل تقرير ملخصات ${result.lessonsCount} درسًا (${result.pageCount} صفحات) بصيغة PDF بنجاح.`
+            : `Downloaded PDF report for ${result.lessonsCount} lessons (${result.pageCount} pages).`
+        );
+        if (onExportSuccess) {
+          onExportSuccess(result);
+        } else {
+          setLocalToast(result);
+        }
+      }
     } finally {
       setBusyAction(null);
     }
@@ -415,6 +433,40 @@ export const LessonSummariesPdfModal: React.FC<LessonSummariesPdfModalProps> = (
           </div>
         </div>
       </div>
+
+      {localToast && (
+        <div
+          dir={isRtl ? 'rtl' : 'ltr'}
+          role="status"
+          aria-live="polite"
+          onClick={(e) => e.stopPropagation()}
+          className="fixed bottom-5 inset-x-4 sm:inset-x-auto sm:end-5 z-[70] max-w-md w-full bg-[#14532D] text-white border border-[#C6A253]/70 rounded-xl shadow-2xl px-4 py-3.5 flex items-start justify-between gap-3 no-print"
+        >
+          <div className="flex items-start gap-2.5 min-w-0">
+            <CheckCircle2 className="w-4 h-4 text-[#E5C97B] shrink-0 mt-0.5" />
+            <div className="min-w-0 space-y-0.5">
+              <p className="text-xs font-extrabold text-white leading-snug">
+                {isRtl
+                  ? 'تم تصدير تقرير ملخصات الدروس إلى PDF بنجاح'
+                  : 'Lesson Summaries Exported to PDF'}
+              </p>
+              <p className="text-[11px] text-emerald-100 leading-relaxed">
+                {isRtl
+                  ? `شمل التقرير ${localToast.lessonsCount} درسًا (${localToast.pageCount} صفحات) — حُفظ باسم ${localToast.filename} في مجلد التنزيلات.`
+                  : `Included ${localToast.lessonsCount} lessons (${localToast.pageCount} pages) — saved as ${localToast.filename} in your Downloads folder.`}
+              </p>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={() => setLocalToast(null)}
+            aria-label={isRtl ? 'إغلاق الإشعار' : 'Dismiss notification'}
+            className="p-1 rounded-md text-emerald-100 hover:text-white hover:bg-white/10 transition-colors shrink-0"
+          >
+            <X className="w-3.5 h-3.5" />
+          </button>
+        </div>
+      )}
     </div>
   );
 };

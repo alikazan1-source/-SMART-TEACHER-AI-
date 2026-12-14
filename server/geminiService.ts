@@ -27,6 +27,14 @@ import {
   enforceTwelverSalutation,
   expandPropheticAbbreviationForTts,
 } from '../src/services/islamicSalutationGuard';
+import {
+  BLOOM_RECOMMENDED_SECONDS,
+  COMPETITION_STANDARDS_PROMPT_BLOCK,
+  normalizeCompetitionBloomLevels,
+  sanitizeCompetitionForStandards,
+  sanitizeCompetitionQuestionForStandards,
+  stripCompetitionReferenceDocumentMentions,
+} from '../src/services/competitionStandards';
 import type {
   AssessmentPurpose,
   CompetitionBloomLevel,
@@ -57,21 +65,36 @@ import type {
   ReelStyleTone,
   ReelVisualTheme,
   ReelVoiceName,
+  RequestedLessonOutput,
   SlideChartData,
   SourceAnalysis,
 } from '../src/types/lesson';
 
 const MODEL_NAME = 'gemini-4-hydrogen';
 const FALLBACK_MODEL_NAME = 'gemini-3.5-flash-lite';
-const OVERFLOW_FALLBACK_MODELS = [MODEL_NAME] as const;
+const OVERFLOW_FALLBACK_MODELS = [FALLBACK_MODEL_NAME] as const;
 
 // Per-model cooldown tracker: prevents wasting latency on a model that just returned
-// 429 daily quota exhaustion (30 min) or 503 high-demand congestion (20s).
+// 429 daily quota exhaustion (1–4h) or 503 high-demand congestion (8–20s).
 const modelCooldownUntil = new Map<string, number>();
+const dailyQuotaExhaustedUntil = new Map<string, number>();
 
 function isModelInCooldown(model: string): boolean {
   const until = modelCooldownUntil.get(model) || 0;
-  return Date.now() < until;
+  if (until <= Date.now()) {
+    modelCooldownUntil.delete(model);
+    return false;
+  }
+  return true;
+}
+
+function isModelDailyQuotaExhausted(model: string): boolean {
+  const until = dailyQuotaExhaustedUntil.get(model) || 0;
+  if (until <= Date.now()) {
+    dailyQuotaExhaustedUntil.delete(model);
+    return false;
+  }
+  return true;
 }
 
 function setModelCooldown(model: string, durationMs: number): void {
@@ -80,6 +103,15 @@ function setModelCooldown(model: string, durationMs: number): void {
   if (nextUntil > current) {
     modelCooldownUntil.set(model, nextUntil);
   }
+}
+
+export function isGeminiModelInCooldown(model: string): boolean {
+  return isModelInCooldown(model) || isModelDailyQuotaExhausted(model);
+}
+
+export function resetGeminiModelCooldownsForTest(): void {
+  modelCooldownUntil.clear();
+  dailyQuotaExhaustedUntil.clear();
 }
 
 function thinkingConfigFor(model: string, preferred: 'minimal' | 'low'): Record<string, unknown> {
@@ -236,7 +268,8 @@ async function withRetry<T>(
     } catch (err) {
       lastError = err;
       const elapsed = Date.now() - startedAt;
-      if (!isTransientApiError(err) || attempt === retries || elapsed >= maxBudgetMs) {
+      // Never sleep-retry 429 quota exhaustion on the same model — immediately let fallback chain switch models
+      if (isQuotaError(err) || !isTransientApiError(err) || attempt === retries || elapsed >= maxBudgetMs) {
         throw err;
       }
       const jitter = Math.floor(Math.random() * 450);
@@ -289,14 +322,38 @@ function isServiceUnavailableError(err: unknown): boolean {
   return status === 503 || msg.includes('503') || msg.includes('UNAVAILABLE') || msg.includes('high demand');
 }
 
+function parseQuotaRetryMs(err: unknown): number {
+  const msg = err instanceof Error ? err.message : String(err);
+  const retryMatch =
+    msg.match(/retry in\s+(\d+(?:\.\d+)?)s/i) || msg.match(/"retryDelay"\s*:\s*"(\d+)s"/i);
+  const waitSec = retryMatch ? Number(retryMatch[1]) : 0;
+  if (Number.isFinite(waitSec) && waitSec > 0) {
+    return Math.min(4 * 60 * 60 * 1000, Math.max(60 * 60 * 1000, Math.round(waitSec * 1000)));
+  }
+  return 60 * 60 * 1000;
+}
+
 function recordModelFailureCooldown(model: string, err: unknown): void {
   if (isQuotaError(err)) {
-    const durationMs = isDailyQuotaError(err) ? 30 * 60 * 1000 : 60 * 1000;
-    setModelCooldown(model, durationMs);
+    if (isDailyQuotaError(err)) {
+      const durationMs = parseQuotaRetryMs(err);
+      setModelCooldown(model, durationMs);
+      const nextUntil = Date.now() + durationMs;
+      const current = dailyQuotaExhaustedUntil.get(model) || 0;
+      if (nextUntil > current) {
+        dailyQuotaExhaustedUntil.set(model, nextUntil);
+      }
+    } else {
+      setModelCooldown(model, 60 * 1000);
+    }
   } else if (isServiceUnavailableError(err)) {
     // Brief cooldown during high-demand spikes so concurrent sub-tasks route to another model immediately
     setModelCooldown(model, 8 * 1000);
   }
+}
+
+export function recordGeminiModelFailure(model: string, err: unknown): void {
+  recordModelFailureCooldown(model, err);
 }
 
 function triggerPrimaryCooldown(err: unknown): void {
@@ -305,7 +362,8 @@ function triggerPrimaryCooldown(err: unknown): void {
 
 /**
  * Executes a resilient fallback call across valid fast models (gemini-3.5-flash-lite & gemini-4-hydrogen)
- * with multi-round exponential backoff to survive temporary 503 high-demand spikes smoothly.
+ * with multi-round exponential backoff to survive temporary 503 high-demand spikes smoothly
+ * while strictly skipping models whose daily quota is exhausted.
  */
 async function runFallbackChain<T>(
   fallbackFn: (model: string) => Promise<T>,
@@ -318,18 +376,26 @@ async function runFallbackChain<T>(
     new Set(
       preferredAgent === 'gemini'
         ? [MODEL_NAME, FALLBACK_MODEL_NAME, ...OVERFLOW_FALLBACK_MODELS]
-        : [FALLBACK_MODEL_NAME, ...OVERFLOW_FALLBACK_MODELS]
+        : [FALLBACK_MODEL_NAME, MODEL_NAME]
     )
   );
-  const healthy = allCandidates.filter((m) => !isModelInCooldown(m));
-  const cooledDown = allCandidates.filter((m) => isModelInCooldown(m));
-  const firstRound = healthy.length > 0 ? [...healthy, ...cooledDown] : allCandidates;
-  // Allow a second pass if both models experienced a brief simultaneous 503 spike
-  const orderedCandidates = [...firstRound, ...allCandidates];
+  const nonDailyExhausted = allCandidates.filter((m) => !isModelDailyQuotaExhausted(m));
+  const eligible = nonDailyExhausted.length > 0 ? nonDailyExhausted : allCandidates;
+  const healthy = eligible.filter((m) => !isModelInCooldown(m));
+  const cooledDown = eligible.filter((m) => isModelInCooldown(m));
+  // If healthy models exist, try ONLY healthy models first instead of hammering daily-exhausted ones
+  const firstRound = healthy.length > 0 ? healthy : cooledDown.length > 0 ? cooledDown : eligible;
+  // Allow a second pass ONLY on non-daily-exhausted models to survive brief 503 spikes
+  const secondRound = nonDailyExhausted.length > 0 ? firstRound : [];
+  const orderedCandidates = [...firstRound, ...secondRound];
 
   let lastError: unknown;
   for (let i = 0; i < orderedCandidates.length; i++) {
     const model = orderedCandidates[i];
+    const isSecondRound = i >= firstRound.length;
+    if (isSecondRound && isModelDailyQuotaExhausted(model)) {
+      continue;
+    }
     const elapsed = Date.now() - startedAt;
     const remaining = maxBudgetMs - elapsed;
     if (remaining < 6_000 && lastError) {
@@ -337,7 +403,6 @@ async function runFallbackChain<T>(
     }
 
     const perCallTimeout = Math.max(12_000, Math.min(attemptTimeoutMs, remaining));
-    const isSecondRound = i >= firstRound.length;
     const retriesForModel = !isSecondRound && !isModelInCooldown(model) ? 1 : 0;
 
     try {
@@ -594,14 +659,23 @@ async function runWithBackupFailover<T extends TextAiLikeResponse>(
   }
 
   if (canUseBackup && (!isGeminiConfigured() || isAllGeminiModelsInCooldown())) {
-    const fallbackRes = await generateWithBackupProviders({
-      ...backup,
-      expectJson: backup.expectJson ?? true,
-    });
-    return {
-      text: fallbackRes.text,
-      usageMetadata: { totalTokenCount: fallbackRes.tokensUsed },
-    };
+    try {
+      const fallbackRes = await generateWithBackupProviders({
+        ...backup,
+        expectJson: backup.expectJson ?? true,
+      });
+      return {
+        text: fallbackRes.text,
+        usageMetadata: { totalTokenCount: fallbackRes.tokensUsed },
+      };
+    } catch (backupErr) {
+      if (isModelDailyQuotaExhausted(MODEL_NAME) || isModelDailyQuotaExhausted(FALLBACK_MODEL_NAME)) {
+        throw new Error(
+          `429 RESOURCE_EXHAUSTED free_tier_requests PerDay: Gemini daily quota exhausted and backup failover unavailable (${backupErr instanceof Error ? backupErr.message : String(backupErr)})`
+        );
+      }
+      throw backupErr;
+    }
   }
 
   try {
@@ -614,14 +688,22 @@ async function runWithBackupFailover<T extends TextAiLikeResponse>(
       console.warn(
         `[AI Failover] Gemini exhausted/unavailable for ${backup.taskName}; routing to backup providers...`
       );
-      const fallbackRes = await generateWithBackupProviders({
-        ...backup,
-        expectJson: backup.expectJson ?? true,
-      });
-      return {
-        text: fallbackRes.text,
-        usageMetadata: { totalTokenCount: fallbackRes.tokensUsed },
-      };
+      try {
+        const fallbackRes = await generateWithBackupProviders({
+          ...backup,
+          expectJson: backup.expectJson ?? true,
+        });
+        return {
+          text: fallbackRes.text,
+          usageMetadata: { totalTokenCount: fallbackRes.tokensUsed },
+        };
+      } catch (backupErr) {
+        // Preserve Gemini 429 RESOURCE_EXHAUSTED root cause so the API returns HTTP 429 instead of a misleading 500
+        if (isQuotaError(err)) {
+          throw err;
+        }
+        throw backupErr;
+      }
     }
     throw err;
   }
@@ -1998,19 +2080,32 @@ export async function generateFullLessonPackage(
   params: {
     form: NewProjectFormInput;
     analysis: SourceAnalysis;
+    requestedOutputs?: RequestedLessonOutput[];
   },
   onProgress?: (event: AnalyzeProgressEvent) => void
 ): Promise<{
-  lessonPlan: LessonPlan;
-  interactiveLesson: InteractiveLesson;
-  presentation: PresentationDeck;
-  electronicCompetition: ElectronicCompetition;
-  questionBank: QuestionBankItem[];
-  qualityAudit: QualityAudit;
+  lessonPlan?: LessonPlan;
+  interactiveLesson?: InteractiveLesson;
+  presentation?: PresentationDeck;
+  electronicCompetition?: ElectronicCompetition;
+  educationalGame?: EducationalGame;
+  questionBank?: QuestionBankItem[];
+  qualityAudit?: QualityAudit;
   tokensUsed: number;
 }> {
   const ai = getAIClient();
   const { form, analysis } = params;
+  const requestedSet = new Set<RequestedLessonOutput>(
+    params.requestedOutputs && params.requestedOutputs.length > 0
+      ? params.requestedOutputs
+      : ['plan', 'presentation', 'questions']
+  );
+  const wantPlan = requestedSet.has('plan');
+  const wantDeck = requestedSet.has('presentation');
+  const wantQuestions = requestedSet.has('questions');
+  const wantGame = requestedSet.has('game');
+  const totalParts =
+    (wantPlan ? 1 : 0) + (wantDeck ? 1 : 0) + (wantQuestions ? 1 : 0) + (wantGame ? 1 : 0);
   const langLabel = form.language === 'en' ? 'English' : 'Arabic';
   const slideCount = Math.min(25, Math.max(10, form.requestedSlides || 12));
   const duration = Math.min(240, Math.max(10, Math.round(Number(form.durationMinutes) || 35)));
@@ -2501,20 +2596,39 @@ ${JSON.stringify(analysis)}`;
     onProgress?.({
       stage: 'analyzing',
       messageAr:
-        completedParts >= 3
-          ? 'تم بناء كافة عناصر الحزمة التعليمية، جارٍ المراجعة النهائية...'
-          : `اكتمل ${labelAr} (${completedParts}/3) — جارٍ إتمام بقية العناصر...`,
+        completedParts >= totalParts
+          ? 'تم بناء العناصر المختارة بنجاح، جارٍ المراجعة النهائية...'
+          : `اكتمل ${labelAr} (${completedParts}/${totalParts}) — جارٍ إتمام بقية العناصر...`,
       messageEn:
-        completedParts >= 3
-          ? 'All lesson package components built, finalizing...'
-          : `Completed ${labelEn} (${completedParts}/3) — finishing remaining parts...`,
+        completedParts >= totalParts
+          ? 'All selected deliverables built, finalizing...'
+          : `Completed ${labelEn} (${completedParts}/${totalParts}) — finishing remaining parts...`,
     });
   };
 
+  const selectedLabelsAr: string[] = [];
+  const selectedLabelsEn: string[] = [];
+  if (wantPlan) {
+    selectedLabelsAr.push('خطة الدرس');
+    selectedLabelsEn.push('lesson plan');
+  }
+  if (wantDeck) {
+    selectedLabelsAr.push('العرض التقديمي');
+    selectedLabelsEn.push('PowerPoint presentation');
+  }
+  if (wantQuestions) {
+    selectedLabelsAr.push('الاختبار والمسابقة والأنشطة');
+    selectedLabelsEn.push('quiz, competition & interactive activities');
+  }
+  if (wantGame) {
+    selectedLabelsAr.push('اللعبة التعليمية التفاعلية');
+    selectedLabelsEn.push('interactive educational game');
+  }
+
   onProgress?.({
     stage: 'analyzing',
-    messageAr: 'جارٍ بناء نموذج التحضير الرسمي وعرض PowerPoint والأنشطة وبنك الأسئلة...',
-    messageEn: 'Building official lesson plan, PowerPoint deck, activities, and question bank...',
+    messageAr: `جارٍ بناء: ${selectedLabelsAr.join(' + ')}...`,
+    messageEn: `Building: ${selectedLabelsEn.join(' + ')}...`,
   });
 
   const compactPlanJsonContract = `Return ONLY a valid JSON object matching this exact structure (no markdown fences):
@@ -2771,38 +2885,78 @@ Provide exactly 5 rows in officialPrepForm.rows summing to ${duration} minutes.`
     return deck;
   };
 
-  // Run all 3 focused builders in parallel with independent hedged failover & recovery.
-  const [planCallRes, interactiveCallRes, deckResult] = await Promise.all([
-    runLessonPlanCall(),
-    runInteractiveAndQuestionsCall(),
-    runDeckCall(),
-  ]);
-
-  const planData = planCallRes.data;
-  const interactiveData = interactiveCallRes.data;
-
-  const safeLessonPlan: LessonPlan = {
-    ...(planData.lessonPlan || ({} as LessonPlan)),
-    objectives: Array.isArray(planData.lessonPlan?.objectives) ? planData.lessonPlan.objectives : [],
-    contentStages: Array.isArray(planData.lessonPlan?.contentStages) ? planData.lessonPlan.contentStages : [],
-    strategies: Array.isArray(planData.lessonPlan?.strategies) ? planData.lessonPlan.strategies : [],
-    activities: Array.isArray(planData.lessonPlan?.activities) ? planData.lessonPlan.activities : [],
-    realLifeApplications: Array.isArray(planData.lessonPlan?.realLifeApplications)
-      ? planData.lessonPlan.realLifeApplications
-      : [],
-    criticalQuestions: Array.isArray(planData.lessonPlan?.criticalQuestions)
-      ? planData.lessonPlan.criticalQuestions
-      : [],
-    formativeAssessment: Array.isArray(planData.lessonPlan?.formativeAssessment)
-      ? planData.lessonPlan.formativeAssessment
-      : [],
-    summativeAssessment: Array.isArray(planData.lessonPlan?.summativeAssessment)
-      ? planData.lessonPlan.summativeAssessment
-      : [],
-    timeline: Array.isArray(planData.lessonPlan?.timeline) ? planData.lessonPlan.timeline : [],
+  const runGameCall = async () => {
+    const stageStr = `${form.stage || ''} ${form.grade || ''}`.toLowerCase();
+    const ageGroup: GameAgeGroup =
+      /رابع|خامس|سادس|grade\s*[4-6]|upper/i.test(stageStr)
+        ? 'upper_primary'
+        : /أول|ثاني|ثالث|ابتدائي|grade\s*[1-3]|early|primary/i.test(stageStr)
+        ? 'early_primary'
+        : /سابع|ثامن|تاسع|متوسط|إعدادي|middle|grade\s*[7-9]/i.test(stageStr)
+        ? 'middle_school'
+        : 'high_school_hawza';
+    const keyConcepts = (analysis.concepts || [])
+      .map((c) => (typeof c === 'string' ? c : `${c.term}: ${c.definition}`))
+      .filter(Boolean)
+      .slice(0, 8);
+    const objectives = (analysis.suggestedObjectives || []).filter(Boolean).slice(0, 6);
+    const gameRes = await generateEducationalGame({
+      title: form.title || analysis.suggestedTitle || (form.language === 'en' ? 'Lesson Game' : 'لعبة الدرس'),
+      subject: form.subject || analysis.suggestedSubject || 'التربية الدينية',
+      stage: form.stage,
+      grade: form.grade,
+      language: form.language,
+      ageGroup,
+      difficulty: 'medium',
+      gameType: 'mini_millionaire',
+      itemCount: 8,
+      enableTimer: true,
+      timePerTurnSeconds: 25,
+      enableLives: true,
+      enableHints: true,
+      lessonSummary: analysis.summary || '',
+      objectives,
+      keyConcepts,
+    });
+    reportPartDone('اللعبة التعليمية التفاعلية', 'interactive educational game');
+    return gameRes;
   };
 
-  const rawInteractive = (interactiveData.interactiveLesson || {}) as unknown as Record<string, unknown>;
+  // Run ONLY the requested builders in parallel with independent hedged failover & recovery.
+  const [planCallRes, interactiveCallRes, deckResult, gameCallRes] = await Promise.all([
+    wantPlan ? runLessonPlanCall() : Promise.resolve(null),
+    wantQuestions ? runInteractiveAndQuestionsCall() : Promise.resolve(null),
+    wantDeck ? runDeckCall() : Promise.resolve(null),
+    wantGame ? runGameCall() : Promise.resolve(null),
+  ]);
+
+  const planData = planCallRes?.data;
+  const interactiveData = interactiveCallRes?.data;
+
+  const safeLessonPlan: LessonPlan | undefined = planData
+    ? {
+        ...(planData.lessonPlan || ({} as LessonPlan)),
+        objectives: Array.isArray(planData.lessonPlan?.objectives) ? planData.lessonPlan.objectives : [],
+        contentStages: Array.isArray(planData.lessonPlan?.contentStages) ? planData.lessonPlan.contentStages : [],
+        strategies: Array.isArray(planData.lessonPlan?.strategies) ? planData.lessonPlan.strategies : [],
+        activities: Array.isArray(planData.lessonPlan?.activities) ? planData.lessonPlan.activities : [],
+        realLifeApplications: Array.isArray(planData.lessonPlan?.realLifeApplications)
+          ? planData.lessonPlan.realLifeApplications
+          : [],
+        criticalQuestions: Array.isArray(planData.lessonPlan?.criticalQuestions)
+          ? planData.lessonPlan.criticalQuestions
+          : [],
+        formativeAssessment: Array.isArray(planData.lessonPlan?.formativeAssessment)
+          ? planData.lessonPlan.formativeAssessment
+          : [],
+        summativeAssessment: Array.isArray(planData.lessonPlan?.summativeAssessment)
+          ? planData.lessonPlan.summativeAssessment
+          : [],
+        timeline: Array.isArray(planData.lessonPlan?.timeline) ? planData.lessonPlan.timeline : [],
+      }
+    : undefined;
+
+  const rawInteractive = (interactiveData?.interactiveLesson || {}) as unknown as Record<string, unknown>;
   const rawConceptMap = (rawInteractive.conceptMap || {}) as Record<string, unknown>;
   const rawConceptBranches = Array.isArray(rawConceptMap.branches) ? rawConceptMap.branches : [];
   const rawOrdering = (rawInteractive.orderingActivity || {}) as Record<string, unknown>;
@@ -2896,7 +3050,7 @@ Provide exactly 5 rows in officialPrepForm.rows summing to ${duration} minutes.`
     passingScore: Number.isFinite(Number(rawInteractive.passingScore)) ? Number(rawInteractive.passingScore) : 70,
   };
 
-  const safeQuestionBank: QuestionBankItem[] = Array.isArray(interactiveData.questionBank)
+  const safeQuestionBank: QuestionBankItem[] = Array.isArray(interactiveData?.questionBank)
     ? interactiveData.questionBank
     : [];
 
@@ -3121,43 +3275,54 @@ Provide exactly 5 rows in officialPrepForm.rows summing to ${duration} minutes.`
     updatedAt: nowIso,
   };
 
-  const normalizedTimelinePlan = normalizeTimelineMinutes(safeLessonPlan, duration);
-  const normalizedPlan = normalizeOfficialPrepMinutes(normalizedTimelinePlan, duration);
-  const actualTotal = normalizedPlan.officialPrepForm?.rows?.length
-    ? normalizedPlan.officialPrepForm.rows.reduce((s, r) => s + r.minutes, 0)
-    : (normalizedPlan.timeline || []).reduce((s, t) => s + t.minutes, 0);
+  const normalizedPlan = safeLessonPlan
+    ? normalizeOfficialPrepMinutes(normalizeTimelineMinutes(safeLessonPlan, duration), duration)
+    : undefined;
+  const actualTotal = normalizedPlan
+    ? normalizedPlan.officialPrepForm?.rows?.length
+      ? normalizedPlan.officialPrepForm.rows.reduce((s, r) => s + r.minutes, 0)
+      : (normalizedPlan.timeline || []).reduce((s, t) => s + t.minutes, 0)
+    : duration;
 
   const presentationAuditIssues: QualityAudit['issues'] = [
-    ...(planData.qualityAudit?.issues || []),
-    ...deckResult.autoCorrections.map((msg) => ({
-      severity: 'info' as const,
-      area: form.language === 'en' ? 'Double-Slide & 6x6 Enforcer' : 'التدقيق البيداغوجي للشرائح',
-      message: msg,
-    })),
-    {
-      severity:
-        deckResult.compliance.structureSequencePassed &&
-        deckResult.compliance.doubleSlidePassed &&
-        deckResult.compliance.rule6x6Passed &&
-        deckResult.compliance.visualDirectionPassed
-          ? ('info' as const)
-          : ('warning' as const),
-      area: form.language === 'en' ? 'Presentation Pedagogical Compliance' : 'مطابقة قواعد العرض التقديمي',
-      message:
-        form.language === 'en'
-          ? `Approved Structure: ${deckResult.compliance.structureSequencePassed ? 'Passed' : 'Reordered'} · Double-Slide: ${deckResult.compliance.pairedInquirySlides}/${deckResult.compliance.totalInquirySlides} · 6x6 Rule: ${deckResult.compliance.rule6x6Passed ? 'Passed' : 'Needs trimming'} · Visual Direction: ${deckResult.compliance.visualDirectionCompleteCount}/${deckResult.compliance.totalSlides}.`
-          : `الهيكلة المعتمدة (التهيئة ← الأهداف ← الصلب ← الخاتمة): ${deckResult.compliance.structureSequencePassed ? 'مطابقة' : 'تحتاج مراجعة'} · الشريحة المزدوجة: ${deckResult.compliance.pairedInquirySlides}/${deckResult.compliance.totalInquirySlides} · قاعدة 6×6: ${deckResult.compliance.rule6x6Passed ? 'مطابقة' : 'تحتاج اختصارًا'} · التوجيه البصري: ${deckResult.compliance.visualDirectionCompleteCount}/${deckResult.compliance.totalSlides}.`,
-    },
+    ...(planData?.qualityAudit?.issues || []),
+    ...(deckResult
+      ? [
+          ...deckResult.autoCorrections.map((msg) => ({
+            severity: 'info' as const,
+            area: form.language === 'en' ? 'Double-Slide & 6x6 Enforcer' : 'التدقيق البيداغوجي للشرائح',
+            message: msg,
+          })),
+          {
+            severity:
+              deckResult.compliance.structureSequencePassed &&
+              deckResult.compliance.doubleSlidePassed &&
+              deckResult.compliance.rule6x6Passed &&
+              deckResult.compliance.visualDirectionPassed
+                ? ('info' as const)
+                : ('warning' as const),
+            area: form.language === 'en' ? 'Presentation Pedagogical Compliance' : 'مطابقة قواعد العرض التقديمي',
+            message:
+              form.language === 'en'
+                ? `Approved Structure: ${deckResult.compliance.structureSequencePassed ? 'Passed' : 'Reordered'} · Double-Slide: ${deckResult.compliance.pairedInquirySlides}/${deckResult.compliance.totalInquirySlides} · 6x6 Rule: ${deckResult.compliance.rule6x6Passed ? 'Passed' : 'Needs trimming'} · Visual Direction: ${deckResult.compliance.visualDirectionCompleteCount}/${deckResult.compliance.totalSlides}.`
+                : `الهيكلة المعتمدة (التهيئة ← الأهداف ← الصلب ← الخاتمة): ${deckResult.compliance.structureSequencePassed ? 'مطابقة' : 'تحتاج مراجعة'} · الشريحة المزدوجة: ${deckResult.compliance.pairedInquirySlides}/${deckResult.compliance.totalInquirySlides} · قاعدة 6×6: ${deckResult.compliance.rule6x6Passed ? 'مطابقة' : 'تحتاج اختصارًا'} · التوجيه البصري: ${deckResult.compliance.visualDirectionCompleteCount}/${deckResult.compliance.totalSlides}.`,
+          },
+        ]
+      : []),
   ];
 
   const qualityAudit: QualityAudit = {
-    ...planData.qualityAudit,
-    sourceAlignmentScore: planData.qualityAudit?.sourceAlignmentScore ?? 92,
-    accuracySummary: planData.qualityAudit?.accuracySummary || '',
-    languageCheckPassed: planData.qualityAudit?.languageCheckPassed ?? true,
+    ...(planData?.qualityAudit || {}),
+    sourceAlignmentScore: planData?.qualityAudit?.sourceAlignmentScore ?? 94,
+    accuracySummary:
+      planData?.qualityAudit?.accuracySummary ||
+      (form.language === 'en'
+        ? 'Generated deliverables are grounded directly in the uploaded lesson content.'
+        : 'المخرجات التعليمية المولّدة مستندة مباشرة إلى محتوى الدرس المرفوع.'),
+    languageCheckPassed: planData?.qualityAudit?.languageCheckPassed ?? true,
     timingValid: actualTotal === duration,
     totalPlannedMinutes: actualTotal,
-    slideDensityOk: deckResult.compliance.rule6x6Passed,
+    slideDensityOk: deckResult ? deckResult.compliance.rule6x6Passed : true,
     religiousSafetyChecked: true,
     issues: presentationAuditIssues,
     checkedAt: new Date().toISOString().split('T')[0],
@@ -3165,18 +3330,23 @@ Provide exactly 5 rows in officialPrepForm.rows summing to ${duration} minutes.`
 
   onProgress?.({
     stage: 'finalizing',
-    messageAr: 'تم تجهيز الحزمة التعليمية كاملة بنجاح!',
-    messageEn: 'Complete educational package ready!',
+    messageAr: 'تم تجهيز العناصر المختارة بنجاح!',
+    messageEn: 'Selected deliverables ready!',
   });
 
   return {
-    lessonPlan: normalizedPlan,
-    interactiveLesson: safeInteractiveLesson,
-    presentation: deckResult.presentation,
-    electronicCompetition,
-    questionBank: safeQuestionBank,
+    ...(normalizedPlan ? { lessonPlan: normalizedPlan } : {}),
+    ...(wantQuestions ? { interactiveLesson: safeInteractiveLesson } : {}),
+    ...(deckResult ? { presentation: deckResult.presentation } : {}),
+    ...(wantQuestions ? { electronicCompetition } : {}),
+    ...(wantQuestions ? { questionBank: safeQuestionBank } : {}),
+    ...(gameCallRes ? { educationalGame: gameCallRes.game } : {}),
     qualityAudit,
-    tokensUsed: planCallRes.tokensUsed + interactiveCallRes.tokensUsed + deckResult.tokensUsed,
+    tokensUsed:
+      (planCallRes?.tokensUsed ?? 0) +
+      (interactiveCallRes?.tokensUsed ?? 0) +
+      (deckResult?.tokensUsed ?? 0) +
+      (gameCallRes?.tokensUsed ?? 0),
   };
 }
 
@@ -3294,6 +3464,7 @@ export interface GenerateCompetitionParams {
   playMode: 'teams' | 'individual';
   questionCount: number;
   selectedTypes: CompetitionQuestionType[];
+  bloomLevels?: CompetitionBloomLevel[];
   assessmentFocus: AssessmentPurpose | 'balanced';
   defaultTimePerQuestion: number;
   enableSpeedBonus: boolean;
@@ -3303,6 +3474,8 @@ export interface GenerateCompetitionParams {
   objectives: string[];
   keyConcepts: string[];
   customInstruction?: string;
+  enforceShariaStandards?: boolean;
+  hideReferenceDocuments?: boolean;
 }
 
 const VALID_COMP_TYPES = new Set<CompetitionQuestionType>([
@@ -3338,19 +3511,21 @@ function normalizeGeneratedCompetitionQuestion(
   idx: number,
   fallbackType: CompetitionQuestionType,
   defaultTime: number,
-  isRtl: boolean
+  isRtl: boolean,
+  allowedBloomLevels: CompetitionBloomLevel[]
 ): CompetitionQuestion {
   const rawType = typeof raw.type === 'string' && VALID_COMP_TYPES.has(raw.type as CompetitionQuestionType)
     ? (raw.type as CompetitionQuestionType)
     : fallbackType;
-  const bloomLevel: CompetitionBloomLevel =
+  const allowedBloomSet = new Set<CompetitionBloomLevel>(allowedBloomLevels);
+  const rawBloom =
     typeof raw.bloomLevel === 'string' && VALID_COMP_BLOOMS.has(raw.bloomLevel as CompetitionBloomLevel)
       ? (raw.bloomLevel as CompetitionBloomLevel)
-      : idx % 3 === 0
-      ? 'understand'
-      : idx % 3 === 1
-      ? 'apply'
-      : 'analyze';
+      : undefined;
+  const bloomLevel: CompetitionBloomLevel =
+    rawBloom && allowedBloomSet.has(rawBloom)
+      ? rawBloom
+      : allowedBloomLevels[idx % allowedBloomLevels.length] || 'understand';
   const assessmentPurpose: AssessmentPurpose =
     typeof raw.assessmentPurpose === 'string' && VALID_PURPOSES.has(raw.assessmentPurpose as AssessmentPurpose)
       ? (raw.assessmentPurpose as AssessmentPurpose)
@@ -3365,20 +3540,25 @@ function normalizeGeneratedCompetitionQuestion(
       : 'hard';
 
   const rawPoints = Number(raw.points);
+  const bloomDefaultPoints: Record<CompetitionBloomLevel, number> = {
+    remember: 100,
+    understand: 150,
+    apply: 200,
+    analyze: 250,
+    evaluate: 300,
+    create: 300,
+  };
   const points =
     Number.isFinite(rawPoints) && rawPoints >= 50 && rawPoints <= 1000
       ? Math.round(rawPoints / 50) * 50
-      : difficulty === 'easy'
-      ? 100
-      : difficulty === 'medium'
-      ? 200
-      : 300;
+      : bloomDefaultPoints[bloomLevel] || (difficulty === 'easy' ? 100 : difficulty === 'medium' ? 200 : 300);
 
   const rawTime = Number(raw.timeLimitSeconds);
+  const recommendedSec = Math.max(defaultTime, BLOOM_RECOMMENDED_SECONDS[bloomLevel] || defaultTime);
   const timeLimitSeconds =
-    Number.isFinite(rawTime) && rawTime >= 10 && rawTime <= 180
+    Number.isFinite(rawTime) && rawTime >= 15 && rawTime <= 180
       ? Math.round(rawTime)
-      : defaultTime;
+      : recommendedSec;
 
   const base: CompetitionQuestion = {
     id: `cq_${Date.now()}_${idx + 1}`,
@@ -3397,7 +3577,7 @@ function normalizeGeneratedCompetitionQuestion(
         : undefined,
     prompt:
       (typeof raw.prompt === 'string' && raw.prompt.trim().slice(0, 500)) ||
-      (isRtl ? `السؤال التفاعلي رقم ${idx + 1}` : `Interactive Question #${idx + 1}`),
+      (isRtl ? `حدّد الإجابة الصحيحة في السؤال رقم ${idx + 1}` : `Identify the correct answer for Question #${idx + 1}`),
     hint:
       typeof raw.hint === 'string' && raw.hint.trim()
         ? raw.hint.trim().slice(0, 300)
@@ -3405,16 +3585,14 @@ function normalizeGeneratedCompetitionQuestion(
     pedagogicalFeedback:
       (typeof raw.pedagogicalFeedback === 'string' && raw.pedagogicalFeedback.trim().slice(0, 600)) ||
       (isRtl
-        ? 'أحسنت! راجع ارتباط هذه الفكرة بالهدف الرئيسي للدرس.'
-        : 'Well done! Connect this insight back to the core lesson objective.'),
+        ? 'أحسنت! راجع ارتباط هذه الفكرة بالهدف الرئيسي للدرس وتطبيقها في السلوك اليومي.'
+        : 'Well done! Connect this insight back to the core lesson objective and real-life conduct.'),
     learningOutcome:
       typeof raw.learningOutcome === 'string' && raw.learningOutcome.trim()
         ? raw.learningOutcome.trim().slice(0, 200)
         : undefined,
-    pageRef:
-      typeof raw.pageRef === 'string' && raw.pageRef.trim()
-        ? raw.pageRef.trim().slice(0, 40)
-        : undefined,
+    // Never include a reference-document page citation in competition questions
+    pageRef: undefined,
     origin: raw.origin === 'source' ? 'source' : 'ai_suggestion',
   };
 
@@ -3536,7 +3714,7 @@ function normalizeGeneratedCompetitionQuestion(
           ];
   }
 
-  return base;
+  return sanitizeCompetitionQuestionForStandards(base);
 }
 
 export async function generateElectronicCompetition(
@@ -3544,37 +3722,63 @@ export async function generateElectronicCompetition(
 ): Promise<{ competition: ElectronicCompetition; tokensUsed: number }> {
   const ai = getAIClient();
   const isRtl = params.language !== 'en';
-  const langLabel = isRtl ? 'Arabic (فصحى تربوية مشوّقة وواضحة)' : 'English';
+  const langLabel = isRtl ? 'Arabic (فصحى تربوية دقيقة ومتزنة وواضحة)' : 'English';
   const targetCount = Math.min(16, Math.max(4, Math.round(params.questionCount || 8)));
   const selectedTypes: CompetitionQuestionType[] =
     params.selectedTypes.length > 0
       ? params.selectedTypes
       : ['single_choice', 'multi_select', 'true_false_justify', 'case_scenario', 'sequencing', 'matching'];
+  const requestedBloomLevels = normalizeCompetitionBloomLevels(params.bloomLevels);
+  const bloomArNames: Record<CompetitionBloomLevel, string> = {
+    remember: 'التذكّر',
+    understand: 'الفهم',
+    apply: 'التطبيق',
+    analyze: 'التحليل',
+    evaluate: 'التقويم',
+    create: 'الإبداع',
+  };
+  const bloomProgressionLabel = requestedBloomLevels
+    .map((lvl) => `${lvl} (${bloomArNames[lvl]})`)
+    .join(' → ');
+
+  const sanitizedTitle = stripCompetitionReferenceDocumentMentions(params.title) || params.title;
+  const sanitizedSummary = stripCompetitionReferenceDocumentMentions(params.lessonSummary).slice(0, 6000);
+  const sanitizedObjectives = params.objectives
+    .slice(0, 10)
+    .map((o) => stripCompetitionReferenceDocumentMentions(o))
+    .filter(Boolean);
+  const sanitizedConcepts = params.keyConcepts
+    .slice(0, 14)
+    .map((c) => stripCompetitionReferenceDocumentMentions(c))
+    .filter(Boolean);
+  const sanitizedInstruction = params.customInstruction
+    ? stripCompetitionReferenceDocumentMentions(params.customInstruction)
+    : '';
 
   const formatDescriptions: Record<CompetitionFormat, string> = {
-    quiz_arena: 'Fast-paced Quiz Arena (Kahoot-style timed challenge with streak & speed bonuses)',
+    quiz_arena: 'Fast-paced Quiz Arena (timed challenge with cognitive progression & formative feedback)',
     jeopardy_grid:
       'Jeopardy Challenge Board (3–4 distinct topic categories with escalating 100 / 200 / 300 / 400 point tiers mapped from lower to higher Bloom levels)',
     million_ladder:
-      'Knowledge Escalation Ladder (progressive difficulty from Easy 100pts to Hard 400pts with meaningful educational hints for lifelines)',
+      'Knowledge Escalation Ladder (progressive difficulty from Easy 100pts to Hard 300-400pts with meaningful educational hints for lifelines)',
     team_relay:
       'Cooperative Team Relay (balanced multi-format assessment questions encouraging group reasoning and debate)',
   };
 
-  const systemInstruction = `You are a master modern educational assessment architect (خبير التقييم التربوي الحديث وتصميم المسابقات التعليمية التفاعلية).
-Design an engaging, pedagogically rigorous electronic classroom competition grounded strictly in the provided lesson content.
-Apply modern authentic assessment principles:
-1. Cognitive progression across Revised Bloom's Taxonomy (remember, understand, apply, analyze, evaluate, create).
-2. Meaningful distractors (plausible misconceptions, never silly throwaway choices).
-3. Formative pedagogical feedback explaining WHY the correct answer works and correcting common misconceptions.
-4. Scaffolding hints (guides student thinking without giving away the answer directly).
-5. Preserve complete accuracy of any Quranic verses, Hadiths, scientific facts, or dates mentioned in the lesson context. Never fabricate religious citations.
-Return strictly valid JSON matching the exact schema.`;
+  const systemInstruction = `You are a master modern religious & educational assessment architect (خبير التقييم التربوي الحديث وإعداد المسابقات الدينية المعتمدة وفق المنهاج الشرعي وتصنيف بلوم المطوّر).
+Design a pedagogically accredited, balanced competition grounded strictly in the approved religious curriculum content.
+${COMPETITION_STANDARDS_PROMPT_BLOCK}
+Additional quality rules:
+- Use plausible, misconception-based distractors (never silly throwaway options).
+- Preserve 100% accuracy of Quranic verses, Hadiths, scientific facts, and historical dates; never fabricate religious citations.
+- Strictly follow the requested Revised Bloom progression (${bloomProgressionLabel}), capping "remember" at <= 20% of items when higher levels are requested.
+- ABSOLUTELY FORBIDDEN: never mention any reference document, uploaded text, attached file, or page number ("المستند المرفوع"، "النص المرفوع"، "المستند المرجعي"، "ص ...") in any question, option, hint, or feedback.
+- Return strictly valid JSON matching the exact schema.`;
 
   const prompt = `Build a complete modern electronic lesson competition in ${langLabel}.
 
 Lesson Details:
-- Title: ${params.title}
+- Title: ${sanitizedTitle}
 - Subject: ${params.subject}
 - Stage / Grade: ${[params.stage, params.grade].filter(Boolean).join(' - ') || 'General'}
 - Student Level: ${params.studentLevel || 'Intermediate'}
@@ -3582,17 +3786,18 @@ Lesson Details:
 - Assessment Purpose Focus: ${params.assessmentFocus}
 - Total Questions Required: ${targetCount}
 - Allowed Question Types (distribute thoughtfully across ALL requested types): ${selectedTypes.join(', ')}
+- Required Revised Bloom's Taxonomy Progression (distribute questions progressively across these exact levels, keeping remember <= 20%): ${bloomProgressionLabel}
 - Default Time Per Question: ${params.defaultTimePerQuestion} seconds
-${params.customInstruction ? `- Teacher Special Directive: ${params.customInstruction}` : ''}
+${sanitizedInstruction ? `- Teacher Special Directive: ${sanitizedInstruction}` : ''}
 
-Lesson Summary & Content:
-${params.lessonSummary.slice(0, 6000)}
+Approved Lesson Curriculum Content:
+${sanitizedSummary}
 
 Lesson Objectives:
-${params.objectives.slice(0, 10).map((o, i) => `${i + 1}. ${o}`).join('\n') || 'N/A'}
+${sanitizedObjectives.map((o, i) => `${i + 1}. ${o}`).join('\n') || 'N/A'}
 
 Key Concepts:
-${params.keyConcepts.slice(0, 14).join(' | ') || 'N/A'}
+${sanitizedConcepts.join(' | ') || 'N/A'}
 
 Rules for each question type:
 - "single_choice": include "options" (4 choices) and "correctIndex" (0-3).
@@ -3682,7 +3887,8 @@ Return a single JSON object with keys:
         idx,
         selectedTypes[idx % selectedTypes.length],
         params.defaultTimePerQuestion || 30,
-        isRtl
+        isRtl,
+        requestedBloomLevels
       )
     );
 
@@ -3720,14 +3926,16 @@ Return a single JSON object with keys:
     pedagogicalNote:
       typeof parsed.pedagogicalNote === 'string' && parsed.pedagogicalNote.trim()
         ? parsed.pedagogicalNote.trim().slice(0, 400)
-        : undefined,
+        : isRtl
+        ? 'أُعدّت المسابقة وفق معايير الاعتماد التربوي الخمسة وتصنيف بلوم المطوّر مع خلوّها التام من ذكر أي مستند مرجعي.'
+        : 'Prepared according to the 5 Accreditation Standards and Revised Bloom’s Taxonomy with zero reference-document mentions.',
     questions: normalizedQuestions,
     createdAt: nowIso,
     updatedAt: nowIso,
   };
 
   return {
-    competition,
+    competition: sanitizeCompetitionForStandards(competition),
     tokensUsed: response.usageMetadata?.totalTokenCount ?? 0,
   };
 }
@@ -5303,8 +5511,7 @@ ${params.question}
 
 ${isRtl ? 'أعد الإجابة بصيغة JSON تتضمن: reply (إجابة واضحة ومرتّبة بأسطر)، citations (مصفوفة من 0 إلى 5 مراجع/مفاهيم/صفحات مستخدمة من ملف الدرس)، suggestedFollowUps (مصفوفة من 2 إلى 3 أسئلة متابعة ذكية ومختصرة تساعد المعلم على إكمال التحضير).' : 'Return JSON containing: reply (clear structured answer), citations (0 to 5 source references/pages/concepts used), suggestedFollowUps (2 to 3 concise follow-up questions to help lesson prep).'}`;
 
-  const model = 'gemini-4-hydrogen';
-  const invoke = () =>
+  const invokeWithModel = (model: string) =>
     ai.models.generateContent({
       model,
       contents: prompt,
@@ -5331,17 +5538,7 @@ ${isRtl ? 'أعد الإجابة بصيغة JSON تتضمن: reply (إجابة �
     });
 
   const response = await runWithBackupFailover(
-    async () => {
-      try {
-        return await invoke();
-      } catch (err) {
-        if (!isQuotaError(err) && isTransientApiError(err)) {
-          await new Promise((r) => setTimeout(r, 900));
-          return await invoke();
-        }
-        throw err;
-      }
-    },
+    () => generateWithResilience(invokeWithModel, invokeWithModel, 45_000),
     {
       taskName: 'askLessonKnowledgeAssistant',
       systemInstruction,

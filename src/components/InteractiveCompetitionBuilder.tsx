@@ -7,6 +7,7 @@ import {
   CheckCircle2,
   Clock,
   Edit3,
+  FileText,
   Flame,
   Layers,
   ListChecks,
@@ -46,8 +47,13 @@ import {
   COMPETITION_BLOOM_LABELS,
   playCompetitionChime,
 } from '../services/competitionService';
+import {
+  sanitizeCompetitionForStandards,
+  stripCompetitionReferenceDocumentMentions,
+} from '../services/competitionStandards';
 import { DifficultyFilterBar } from './DifficultyFilterBar';
 import { FormativeQuizzesBuilderPanel } from './FormativeQuizzesBuilderPanel';
+import { QuestionDifficultySelector } from './QuestionDifficultySelector';
 import { QuizArenaCountdownTimer } from './QuizArenaCountdownTimer';
 
 export interface InteractiveCompetitionBuilderProps {
@@ -56,6 +62,7 @@ export interface InteractiveCompetitionBuilderProps {
   lang: AppLanguage;
   onSaveToProject: (competition: ElectronicCompetition, notice?: string) => void;
   onExportOfficialPdf?: (competition: ElectronicCompetition) => void;
+  onExportOfficialWord?: (competition: ElectronicCompetition) => void;
   onSwitchToStudio?: () => void;
 }
 
@@ -207,6 +214,7 @@ export const InteractiveCompetitionBuilder: React.FC<InteractiveCompetitionBuild
   lang,
   onSaveToProject,
   onExportOfficialPdf,
+  onExportOfficialWord,
   onSwitchToStudio,
 }) => {
   const isRtl = lang === 'ar';
@@ -291,6 +299,9 @@ export const InteractiveCompetitionBuilder: React.FC<InteractiveCompetitionBuild
         seenTexts.add(key);
 
         const formatted = buildSmartMultipleChoiceFromBankItem(q, allAnswers, isRtl);
+        const cleanedOptions = formatted.options.map((opt) =>
+          stripCompetitionReferenceDocumentMentions(opt)
+        );
         items.push({
           uid: `${p.id}_qb_${q.id || idx}`,
           projectId: p.id,
@@ -298,15 +309,16 @@ export const InteractiveCompetitionBuilder: React.FC<InteractiveCompetitionBuild
           sourceType: q.type,
           bloomLevel: normalizeBloomLevel(q.bloomLevel),
           difficulty: q.difficulty || 'medium',
-          question: q.question.trim(),
-          options: formatted.options,
+          question: stripCompetitionReferenceDocumentMentions(q.question.trim()),
+          options: cleanedOptions,
           correctIndex: formatted.correctIndex,
-          feedback:
+          feedback: stripCompetitionReferenceDocumentMentions(
             q.explanation?.trim() ||
-            (isRtl
-              ? `الإجابة الصحيحة هي: ${formatted.options[formatted.correctIndex]}`
-              : `Correct answer: ${formatted.options[formatted.correctIndex]}`),
-          pageRef: q.pageRef,
+              (isRtl
+                ? `الإجابة الصحيحة هي: ${cleanedOptions[formatted.correctIndex]}`
+                : `Correct answer: ${cleanedOptions[formatted.correctIndex]}`)
+          ),
+          pageRef: undefined,
           origin: q.origin === 'source' ? 'source' : 'ai_suggestion',
         });
       });
@@ -323,11 +335,15 @@ export const InteractiveCompetitionBuilder: React.FC<InteractiveCompetitionBuild
           sourceType: 'mcq',
           bloomLevel: 'understand',
           difficulty: 'medium',
-          question: m.question.trim(),
-          options: m.options?.length >= 2 ? m.options : [isRtl ? 'خيار 1' : 'Option 1', isRtl ? 'خيار 2' : 'Option 2'],
+          question: stripCompetitionReferenceDocumentMentions(m.question.trim()),
+          options: (
+            m.options?.length >= 2
+              ? m.options
+              : [isRtl ? 'خيار 1' : 'Option 1', isRtl ? 'خيار 2' : 'Option 2']
+          ).map((opt) => stripCompetitionReferenceDocumentMentions(opt)),
           correctIndex: Math.max(0, Math.min(m.correctIndex || 0, (m.options?.length || 2) - 1)),
-          feedback: m.feedback?.trim() || '',
-          pageRef: m.pageRef,
+          feedback: stripCompetitionReferenceDocumentMentions(m.feedback?.trim() || ''),
+          pageRef: undefined,
           origin: m.origin === 'source' ? 'source' : 'ai_suggestion',
         });
       });
@@ -343,11 +359,11 @@ export const InteractiveCompetitionBuilder: React.FC<InteractiveCompetitionBuild
           sourceType: 'true_false',
           bloomLevel: 'remember',
           difficulty: 'easy',
-          question: tf.statement.trim(),
+          question: stripCompetitionReferenceDocumentMentions(tf.statement.trim()),
           options: isRtl ? ['عبارة صحيحة', 'عبارة خاطئة'] : ['True', 'False'],
           correctIndex: tf.isTrue ? 0 : 1,
-          feedback: tf.explanation?.trim() || '',
-          pageRef: tf.pageRef,
+          feedback: stripCompetitionReferenceDocumentMentions(tf.explanation?.trim() || ''),
+          pageRef: undefined,
           origin: tf.origin === 'source' ? 'source' : 'ai_suggestion',
         });
       });
@@ -538,20 +554,20 @@ export const InteractiveCompetitionBuilder: React.FC<InteractiveCompetitionBuild
       difficulty: q.difficulty,
       points: q.points,
       timeLimitSeconds: q.timeLimitSeconds,
-      prompt: q.question,
-      options: q.options,
+      prompt: stripCompetitionReferenceDocumentMentions(q.question),
+      options: q.options.map((opt) => stripCompetitionReferenceDocumentMentions(opt)),
       correctIndex: q.correctIndex,
-      pedagogicalFeedback: q.feedback,
-      pageRef: q.pageRef,
+      pedagogicalFeedback: stripCompetitionReferenceDocumentMentions(q.feedback),
+      pageRef: undefined,
       origin: q.origin,
     }));
 
-    return {
+    return sanitizeCompetitionForStandards({
       id: project.electronicCompetition?.id || `comp_bank_${Date.now()}`,
       title: title.trim() || (isRtl ? `مسابقة: ${project.title}` : `Competition: ${project.title}`),
       subtitle: isRtl
-        ? `مسابقة تفاعلية مختارة من بنك الأسئلة (${mappedQuestions.length} سؤالاً)`
-        : `Curated interactive competition from Question Bank (${mappedQuestions.length} questions)`,
+        ? `مسابقة تفاعلية مختارة من بنك الأسئلة وفق معايير المنهاج الشرعي وتصنيف بلوم (${mappedQuestions.length} سؤالاً)`
+        : `Curated interactive competition aligned with Sharia standards & Bloom’s Taxonomy (${mappedQuestions.length} questions)`,
       format: project.electronicCompetition?.format || 'quiz_arena',
       playMode: project.electronicCompetition?.playMode || 'individual',
       teams: project.electronicCompetition?.teams || [
@@ -565,13 +581,13 @@ export const InteractiveCompetitionBuilder: React.FC<InteractiveCompetitionBuild
       showInstantFeedback,
       passingPercentage: 70,
       pedagogicalNote: isRtl
-        ? 'تم إعداد هذه المسابقة يدويًا عبر منشئ المسابقة التفاعلية من بنك الأسئلة.'
-        : 'Manually curated via the Interactive Competition Builder from the Question Bank.',
+        ? 'تم إعداد هذه المسابقة وفق معايير المنهاج الشرعي وتدرّج تصنيف بلوم المطوّر مع خلوّها التام من ذكر أي مستند مرجعي.'
+        : 'Prepared according to Sharia curriculum standards and Revised Bloom’s Taxonomy with zero reference-document mentions.',
       questions: mappedQuestions,
       formativeQuizzes: project.electronicCompetition?.formativeQuizzes || [],
       createdAt: project.electronicCompetition?.createdAt || new Date().toISOString(),
       updatedAt: new Date().toISOString(),
-    };
+    });
   };
 
   const handleSaveFormativeCheckpoints = (
@@ -914,7 +930,6 @@ export const InteractiveCompetitionBuilder: React.FC<InteractiveCompetitionBuild
             <p className="text-xs font-semibold text-slate-500">
               {getBloomLabel(activeQuestion.bloomLevel, lang)} ·{' '}
               {getDifficultyLabel(activeQuestion.difficulty, lang)}
-              {activeQuestion.pageRef ? ` · ${activeQuestion.pageRef}` : ''}
             </p>
             <h2 className="text-xl sm:text-2xl font-extrabold text-[#0B1F3A] leading-snug max-w-3xl">
               {activeQuestion.question}
@@ -1105,6 +1120,16 @@ export const InteractiveCompetitionBuilder: React.FC<InteractiveCompetitionBuild
                 >
                   <Printer className="w-4 h-4 text-[#E5C97B]" />
                   <span>{isRtl ? 'تصدير PDF الرسمي والباريم' : 'Official PDF & Barème'}</span>
+                </button>
+              )}
+              {onExportOfficialWord && (
+                <button
+                  type="button"
+                  onClick={() => onExportOfficialWord(buildElectronicCompetitionPayload())}
+                  className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-lg bg-[#1B3F72] border border-[#E5C97B]/50 text-white text-xs font-extrabold hover:bg-[#143058] whitespace-nowrap"
+                >
+                  <FileText className="w-4 h-4 text-[#F3DFA6]" />
+                  <span>{isRtl ? 'تصدير Word الرسمي والباريم' : 'Official Word & Barème'}</span>
                 </button>
               )}
               <button
@@ -1384,6 +1409,18 @@ export const InteractiveCompetitionBuilder: React.FC<InteractiveCompetitionBuild
             </button>
           )}
 
+          {onExportOfficialWord && (
+            <button
+              type="button"
+              disabled={selectedQuestions.length === 0}
+              onClick={() => onExportOfficialWord(buildElectronicCompetitionPayload())}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-[#1B3F72] border border-[#E5C97B]/50 text-white text-xs font-extrabold hover:bg-[#143058] disabled:opacity-40 whitespace-nowrap"
+            >
+              <FileText className="w-3.5 h-3.5 text-[#F3DFA6]" />
+              <span>{isRtl ? 'تصدير Word الرسمي والباريم' : 'Official Word & Barème'}</span>
+            </button>
+          )}
+
           <button
             type="button"
             disabled={selectedQuestions.length === 0}
@@ -1571,7 +1608,6 @@ export const InteractiveCompetitionBuilder: React.FC<InteractiveCompetitionBuild
                             <span className="text-[#A58032] font-semibold">{item.projectTitle}</span>
                           </>
                         )}
-                        {item.pageRef ? ` · ${item.pageRef}` : ''}
                       </p>
                       <p className="text-xs sm:text-sm font-bold text-[#0B1F3A] leading-snug">
                         {item.question}
@@ -1738,11 +1774,19 @@ export const InteractiveCompetitionBuilder: React.FC<InteractiveCompetitionBuild
                             <span className="font-mono-num text-[#A58032] me-1">{idx + 1}.</span>
                             {q.question}
                           </p>
-                          <p className="text-[11px] text-slate-500 mt-1 font-mono-num">
-                            {q.timeLimitSeconds}
-                            {isRtl ? ' ث' : 's'} · {q.points} {isRtl ? 'نقطة' : 'pts'} ·{' '}
-                            {q.options.length} {isRtl ? 'خيارات' : 'options'}
-                          </p>
+                          <div className="flex flex-wrap items-center gap-2 mt-1.5">
+                            <p className="text-[11px] text-slate-500 font-mono-num">
+                              {q.timeLimitSeconds}
+                              {isRtl ? ' ث' : 's'} · {q.points} {isRtl ? 'نقطة' : 'pts'} ·{' '}
+                              {q.options.length} {isRtl ? 'خيارات' : 'options'}
+                            </p>
+                            <QuestionDifficultySelector
+                              value={q.difficulty}
+                              onChange={(next) => updateConfigured(q.id, { difficulty: next })}
+                              lang={lang}
+                              size="xs"
+                            />
+                          </div>
                         </div>
 
                         <div className="flex items-center gap-1 shrink-0">
@@ -1842,6 +1886,18 @@ export const InteractiveCompetitionBuilder: React.FC<InteractiveCompetitionBuild
                                 className="w-full px-2.5 py-1.5 rounded border border-slate-200 text-xs font-mono-num"
                               />
                             </div>
+                          </div>
+
+                          <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5">
+                            <span className="text-[11px] font-bold text-slate-600">
+                              {isRtl ? 'مستوى الصعوبة' : 'Difficulty Level'}
+                            </span>
+                            <QuestionDifficultySelector
+                              value={q.difficulty}
+                              onChange={(next) => updateConfigured(q.id, { difficulty: next })}
+                              lang={lang}
+                              size="sm"
+                            />
                           </div>
 
                           <div className="space-y-1.5">

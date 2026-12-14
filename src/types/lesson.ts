@@ -736,6 +736,7 @@ export interface FormativeQuizQuestion {
   correctIndex: number;
   feedback: string;
   bloomLevel?: CompetitionBloomLevel;
+  difficulty?: 'easy' | 'medium' | 'hard';
   timeLimitSeconds: number;
   points: number;
   pageRef?: string;
@@ -1088,6 +1089,15 @@ export interface ProjectAssetMeta {
   downloadUrl?: string;
   createdAt?: unknown;
 }
+
+export type RequestedLessonOutput = 'plan' | 'presentation' | 'questions' | 'game';
+
+export const ALL_LESSON_OUTPUTS: RequestedLessonOutput[] = [
+  'plan',
+  'presentation',
+  'questions',
+  'game',
+];
 
 export interface NewProjectFormInput {
   title: string;

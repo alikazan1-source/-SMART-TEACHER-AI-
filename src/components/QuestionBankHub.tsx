@@ -28,6 +28,7 @@ import {
 import { BloomDistributionChart } from './BloomDistributionChart';
 import { DifficultyFilterBar } from './DifficultyFilterBar';
 import { ExamBuilderModal } from './ExamBuilderModal';
+import { QuestionDifficultySelector } from './QuestionDifficultySelector';
 
 type LibraryNavTab = 'library' | 'presentations' | 'interactive' | 'questions';
 
@@ -39,6 +40,12 @@ interface QuestionBankHubProps {
   schoolName?: string;
   schoolLogoUrl?: string;
   onHydrateProjects?: (targets: LessonProject[]) => Promise<LessonProject[]>;
+  onUpdateQuestionDifficulty?: (
+    projectId: string,
+    questionId: string | undefined,
+    questionText: string,
+    difficulty: DifficultyLevelKey
+  ) => void;
   onNavigateTab: (tab: LibraryNavTab) => void;
   onCreateNewProject: () => void;
   onOpenProjectQuestions: (project: LessonProject) => void;
@@ -52,6 +59,7 @@ export const QuestionBankHub: React.FC<QuestionBankHubProps> = ({
   schoolName = '',
   schoolLogoUrl = '',
   onHydrateProjects,
+  onUpdateQuestionDifficulty,
   onNavigateTab,
   onCreateNewProject,
   onOpenProjectQuestions,
@@ -621,8 +629,12 @@ export const QuestionBankHub: React.FC<QuestionBankHubProps> = ({
                               </span>
                               <span>·</span>
                               <span>{getQuestionTypeLabel(q.type, lang)}</span>
-                              <span>·</span>
-                              <span>{getDifficultyLabel(q.difficulty, lang)}</span>
+                              {!onUpdateQuestionDifficulty && (
+                                <>
+                                  <span>·</span>
+                                  <span>{getDifficultyLabel(q.difficulty, lang)}</span>
+                                </>
+                              )}
                               <span>·</span>
                               <span>
                                 {q.origin === 'source'
@@ -640,6 +652,16 @@ export const QuestionBankHub: React.FC<QuestionBankHubProps> = ({
                                 </>
                               )}
                             </div>
+                            {onUpdateQuestionDifficulty && (
+                              <QuestionDifficultySelector
+                                value={q.difficulty}
+                                onChange={(next) =>
+                                  onUpdateQuestionDifficulty(project.id, q.id, q.question, next)
+                                }
+                                lang={lang}
+                                size="xs"
+                              />
+                            )}
                           </div>
 
                           <p className="text-sm font-bold text-[#0B1F3A] dark:text-slate-100 leading-relaxed">
@@ -693,6 +715,7 @@ export const QuestionBankHub: React.FC<QuestionBankHubProps> = ({
         initialProjectId={projectFilter !== 'all' ? projectFilter : undefined}
         initialFolderId={folderFilter !== 'all' && folderFilter !== '__unfiled__' ? folderFilter : undefined}
         onHydrateProjects={onHydrateProjects}
+        onUpdateQuestionDifficulty={onUpdateQuestionDifficulty}
         onClose={() => setExamBuilderOpen(false)}
         onNotify={(msg) => {
           setExportToast(msg);

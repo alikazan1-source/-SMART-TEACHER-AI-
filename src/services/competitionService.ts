@@ -9,6 +9,11 @@ import type {
   LessonProject,
 } from '../types/lesson';
 import { normalizeBloomLevel } from './questionBankExporter';
+import {
+  BLOOM_RECOMMENDED_SECONDS,
+  normalizeCompetitionBloomLevels,
+  sanitizeCompetitionForStandards,
+} from './competitionStandards';
 
 export interface CompetitionFormatMeta {
   id: CompetitionFormat;
@@ -140,7 +145,7 @@ export const COMPETITION_BLOOM_LABELS: Record<
   apply: { ar: 'التطبيق', en: 'Apply', color: '#0F766E' },
   analyze: { ar: 'التحليل', en: 'Analyze', color: '#A58032' },
   evaluate: { ar: 'التقويم', en: 'Evaluate', color: '#9A3412' },
-  create: { ar: 'الابتكار', en: 'Create', color: '#6D28D9' },
+  create: { ar: 'الإبداع', en: 'Create', color: '#6D28D9' },
 };
 
 export const DEFAULT_TEAM_COLORS = ['#0B1F3A', '#A58032', '#0F766E', '#6D28D9'];
@@ -217,6 +222,7 @@ export interface LocalCompetitionOptions {
   format: CompetitionFormat;
   playMode: 'teams' | 'individual';
   selectedTypes: CompetitionQuestionType[];
+  bloomLevels?: CompetitionBloomLevel[];
   assessmentFocus: AssessmentPurpose | 'balanced';
   defaultTimePerQuestion: number;
   enableSpeedBonus: boolean;
@@ -1048,13 +1054,72 @@ export function buildLocalCompetitionFromProject(
     color: DEFAULT_TEAM_COLORS[idx % DEFAULT_TEAM_COLORS.length],
   }));
 
+  const bloomPointsMap: Record<CompetitionBloomLevel, number> = {
+    remember: 100,
+    understand: 150,
+    apply: 200,
+    analyze: 250,
+    evaluate: 300,
+    create: 300,
+  };
+
+  const requestedBlooms = normalizeCompetitionBloomLevels(options.bloomLevels);
+  const requestedBloomSet = new Set<CompetitionBloomLevel>(requestedBlooms);
+  const nonRecallBlooms = requestedBlooms.filter((lvl) => lvl !== 'remember');
+  const maxRecallAllowed =
+    nonRecallBlooms.length > 0 ? Math.max(1, Math.floor(finalQuestions.length * 0.2)) : finalQuestions.length;
+  let recallAssigned = 0;
+
+  const standardsAlignedQuestions: CompetitionQuestion[] = finalQuestions.map((q, idx) => {
+    let targetBloom: CompetitionBloomLevel = requestedBloomSet.has(q.bloomLevel)
+      ? q.bloomLevel
+      : requestedBlooms[idx % requestedBlooms.length];
+
+    // Enforce balanced Bloom progression: cap direct recall <= 20% when higher levels are active
+    if (targetBloom === 'remember' && nonRecallBlooms.length > 0) {
+      if (recallAssigned >= maxRecallAllowed) {
+        targetBloom = nonRecallBlooms[idx % nonRecallBlooms.length];
+      } else {
+        recallAssigned += 1;
+      }
+    }
+
+    // Ensure upper requested Bloom levels (evaluate/create) appear in longer competitions
+    if (
+      finalQuestions.length >= requestedBlooms.length &&
+      idx < requestedBlooms.length &&
+      !requestedBloomSet.has(q.bloomLevel)
+    ) {
+      targetBloom = requestedBlooms[idx];
+    }
+
+    const difficulty: 'easy' | 'medium' | 'hard' =
+      targetBloom === 'remember' || targetBloom === 'understand'
+        ? 'easy'
+        : targetBloom === 'apply'
+        ? 'medium'
+        : 'hard';
+
+    return {
+      ...q,
+      bloomLevel: targetBloom,
+      difficulty,
+      points: Math.max(q.points || 100, bloomPointsMap[targetBloom] || 150),
+      timeLimitSeconds: Math.max(
+        q.timeLimitSeconds || defaultTime,
+        BLOOM_RECOMMENDED_SECONDS[targetBloom] || defaultTime
+      ),
+      pageRef: undefined,
+    };
+  });
+
   const nowIso = new Date().toISOString();
-  return {
+  return sanitizeCompetitionForStandards({
     id: `comp_${Date.now()}`,
     title: isRtl ? `مسابقة درس: ${lessonTitle}` : `Lesson Competition: ${lessonTitle}`,
     subtitle: isRtl
-      ? `تحدٍّ إلكتروني تفاعلي مصمّم وفق معايير التقييم التربوي الحديث · ${safeText(project?.grade) || safeText(project?.subject) || lessonTitle}`
-      : `Interactive modern educational assessment challenge · ${safeText(project?.grade) || safeText(project?.subject) || lessonTitle}`,
+      ? `مسابقة تربوية متكاملة وفق معايير الاعتماد الخمسة وتصنيف بلوم المطوّر · ${safeText(project?.grade) || safeText(project?.subject) || lessonTitle}`
+      : `Accredited educational assessment aligned with the 5 Standards & Revised Bloom · ${safeText(project?.grade) || safeText(project?.subject) || lessonTitle}`,
     format: options.format,
     playMode: options.playMode,
     teams: safeTeams,
@@ -1065,12 +1130,12 @@ export function buildLocalCompetitionFromProject(
     showInstantFeedback: true,
     passingPercentage: 70,
     pedagogicalNote: isRtl
-      ? 'تم بناء المسابقة من محتوى الدرس مع تنويع أنماط التقييم الحديثة ومستويات بلوم وتوفير تغذية راجعة تربوية فورية.'
-      : 'Built directly from lesson content with diverse modern assessment types, Bloom coverage, and immediate formative feedback.',
-    questions: finalQuestions,
+      ? 'تم بناء المسابقة وفق المعايير الخمسة المعتمدة وتصنيف بلوم المطوّر (توازن المحاور، تدرّج التفكير، وضوح الأفعال الإجرائية، عدالة الأوزان، والمرونة التربوية) دون ذكر أي مستند مرجعي.'
+      : 'Built according to the 5 Accreditation Standards and Revised Bloom’s Taxonomy without referencing any uploaded document.',
+    questions: standardsAlignedQuestions,
     createdAt: nowIso,
     updatedAt: nowIso,
-  };
+  });
 }
 
 export function createBlankCompetitionQuestion(
@@ -1079,20 +1144,24 @@ export function createBlankCompetitionQuestion(
   defaultTime = 30
 ): CompetitionQuestion {
   const isRtl = lang === 'ar';
+  const bloomLevel: CompetitionBloomLevel =
+    type === 'case_scenario' ? 'analyze' : type === 'multi_select' ? 'evaluate' : 'understand';
   const base: CompetitionQuestion = {
     id: `cq_custom_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`,
     type,
     category: isRtl ? 'المفاهيم الأساسية' : 'Core Concepts',
-    bloomLevel: type === 'case_scenario' ? 'analyze' : type === 'multi_select' ? 'evaluate' : 'understand',
+    bloomLevel,
     assessmentPurpose: 'formative',
-    difficulty: 'medium',
-    points: 200,
-    timeLimitSeconds: defaultTime,
-    prompt: isRtl ? 'اكتب نص السؤال التفاعلي هنا...' : 'Enter your interactive question prompt here...',
-    hint: isRtl ? 'تلميح تربوي يساعد الطالب على التفكير...' : 'Scaffolding hint to guide student reasoning...',
+    difficulty: bloomLevel === 'analyze' || bloomLevel === 'evaluate' ? 'hard' : 'medium',
+    points: bloomLevel === 'evaluate' ? 300 : bloomLevel === 'analyze' ? 250 : 150,
+    timeLimitSeconds: Math.max(defaultTime, BLOOM_RECOMMENDED_SECONDS[bloomLevel] || defaultTime),
+    prompt: isRtl
+      ? 'حدّد أو علّل الإجابة الصحيحة بوضوح ودقّة (دون الإشارة لأي مستند مرجعي)...'
+      : 'Identify or justify the correct answer clearly...',
+    hint: isRtl ? 'تلميح تربوي يساعد الطالب على التفكير والاستنتاج...' : 'Scaffolding hint to guide student reasoning...',
     pedagogicalFeedback: isRtl
-      ? 'التغذية الراجعة التربوية التي توضح سبب صحة الإجابة...'
-      : 'Formative feedback explaining why the correct answer works...',
+      ? 'تُقبل الإجابة الصحيحة بأي صياغة لغوية تؤدي المعنى العلمي والشرعي المطلوب بدقة.'
+      : 'Accept any accurate student phrasing that conveys the required meaning clearly.',
     origin: 'ai_suggestion',
   };
 

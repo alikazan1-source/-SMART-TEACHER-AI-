@@ -529,13 +529,19 @@ function createEl(html: string): HTMLElement {
   return wrap.firstElementChild as HTMLElement;
 }
 
+export interface LessonSummariesPdfExportResult {
+  filename: string;
+  lessonsCount: number;
+  pageCount: number;
+}
+
 /**
  * Exports all selected teacher lesson summaries as a crisp, paginated A4 PDF report
  * with zero mid-card cuts and full Arabic RTL font rendering.
  */
 export async function downloadLessonSummariesPdfReport(
   options: LessonSummariesReportOptions
-): Promise<void> {
+): Promise<LessonSummariesPdfExportResult | null> {
   const {
     projects,
     folders = [],
@@ -547,7 +553,7 @@ export async function downloadLessonSummariesPdfReport(
     schoolName,
     teacherName,
   } = options;
-  if (projects.length === 0) return;
+  if (projects.length === 0) return null;
 
   const isRtl = lang === 'ar';
   const folderMap = new Map(folders.map((f) => [f.id, f.name]));
@@ -749,6 +755,11 @@ export async function downloadLessonSummariesPdfReport(
       ? `تقرير_ملخصات_الدروس_${dateStamp}.pdf`
       : `teacher_lesson_summaries_${dateStamp}.pdf`;
     pdf.save(filename);
+    return {
+      filename,
+      lessonsCount: projects.length,
+      pageCount: pagesHtml.length,
+    };
   } finally {
     host.remove();
   }

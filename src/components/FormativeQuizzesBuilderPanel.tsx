@@ -24,6 +24,7 @@ import type {
   LessonProject,
 } from '../types/lesson';
 import { FormativeQuizPlayer } from './FormativeQuizPlayer';
+import { QuestionDifficultySelector } from './QuestionDifficultySelector';
 
 export interface FormativeBankCandidate {
   uid: string;
@@ -144,6 +145,7 @@ export const FormativeQuizzesBuilderPanel: React.FC<FormativeQuizzesBuilderPanel
       correctIndex: item.correctIndex,
       feedback: item.feedback,
       bloomLevel: item.bloomLevel as CompetitionBloomLevel,
+      difficulty: item.difficulty || 'medium',
       timeLimitSeconds: 30,
       points: 10,
       pageRef: item.pageRef,
@@ -225,6 +227,7 @@ export const FormativeQuizzesBuilderPanel: React.FC<FormativeQuizzesBuilderPanel
         correctIndex: item.correctIndex,
         feedback: item.feedback,
         bloomLevel: item.bloomLevel as CompetitionBloomLevel,
+        difficulty: item.difficulty || 'medium',
         timeLimitSeconds: 30,
         points: 10,
         pageRef: item.pageRef,
@@ -250,6 +253,7 @@ export const FormativeQuizzesBuilderPanel: React.FC<FormativeQuizzesBuilderPanel
       feedback: isRtl
         ? 'أحسنت! هذا المفهوم يربط المرحلة الحالية بما يليها.'
         : 'Well done! This concept connects the current stage to the next.',
+      difficulty: 'medium',
       timeLimitSeconds: 30,
       points: 10,
     };
@@ -806,12 +810,25 @@ export const FormativeQuizzesBuilderPanel: React.FC<FormativeQuizzesBuilderPanel
                           key={q.id}
                           className="rounded-xl border border-slate-200 dark:border-slate-700 bg-[#F7F9FC] dark:bg-slate-800/60 p-3 space-y-2.5"
                         >
-                          <div className="flex items-start justify-between gap-2">
-                            <p className="text-xs font-bold text-[#0B1F3A] dark:text-slate-100 leading-snug">
+                          <div className="flex flex-wrap items-start justify-between gap-2">
+                            <p className="text-xs font-bold text-[#0B1F3A] dark:text-slate-100 leading-snug flex-1 min-w-0">
                               <span className="font-mono-num text-[#A58032] me-1">{idx + 1}.</span>
                               {q.question}
                             </p>
-                            <div className="flex items-center gap-1 shrink-0">
+                            <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                              <QuestionDifficultySelector
+                                value={q.difficulty}
+                                onChange={(next) =>
+                                  updateDraft(activeCheckpoint.id, (cp) => ({
+                                    ...cp,
+                                    questions: cp.questions.map((item) =>
+                                      item.id === q.id ? { ...item, difficulty: next } : item
+                                    ),
+                                  }))
+                                }
+                                lang={lang}
+                                size="xs"
+                              />
                               <button
                                 type="button"
                                 onClick={() => setEditingQuestionId(isEditing ? null : q.id)}

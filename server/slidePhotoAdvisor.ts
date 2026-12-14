@@ -1,6 +1,7 @@
 import { GoogleGenAI, ThinkingLevel, Type } from '@google/genai';
 import type { PresentationSlide } from '../src/types/lesson';
 import { generateWithBackupProviders, hasConfiguredBackupProviders } from './aiFailoverProvider';
+import { isGeminiModelInCooldown, recordGeminiModelFailure } from './geminiService';
 import { enforceTwelverSalutation } from '../src/services/islamicSalutationGuard';
 
 export interface SlidePhotoConceptPlan {
@@ -16,7 +17,10 @@ export interface DeckSlidePhotoPlan {
   captionAr: string;
 }
 
-const FAST_MODEL = 'gemini-4-hydrogen';
+// Lightweight photo-query JSON planning should prioritize gemini-3.5-flash-lite (high quota, ultra-fast)
+// so we never exhaust gemini-4-hydrogen's stricter daily quota on auxiliary media queries.
+const LITE_ADVISOR_MODEL = 'gemini-3.5-flash-lite';
+const SECONDARY_ADVISOR_MODEL = 'gemini-4-hydrogen';
 
 function createGeminiClient(): GoogleGenAI | null {
   const apiKey = process.env.GEMINI_API_KEY;
@@ -29,6 +33,76 @@ function createGeminiClient(): GoogleGenAI | null {
       },
     },
   });
+}
+
+async function generateAdvisorJson(params: {
+  taskName: string;
+  systemInstruction: string;
+  backupSystemInstruction: string;
+  prompt: string;
+  schema: Record<string, unknown>;
+  maxTokens: number;
+  timeoutMs: number;
+}): Promise<string | undefined> {
+  const ai = createGeminiClient();
+  const candidateModels = [LITE_ADVISOR_MODEL, SECONDARY_ADVISOR_MODEL].filter(
+    (m) => !isGeminiModelInCooldown(m)
+  );
+
+  if (ai && candidateModels.length > 0) {
+    for (const model of candidateModels) {
+      try {
+        const response = await Promise.race([
+          ai.models.generateContent({
+            model,
+            contents: params.prompt,
+            config: {
+              systemInstruction: params.systemInstruction,
+              thinkingConfig: {
+                thinkingLevel:
+                  model === LITE_ADVISOR_MODEL ? ThinkingLevel.MINIMAL : ThinkingLevel.LOW,
+              },
+              responseMimeType: 'application/json',
+              responseSchema: params.schema,
+            },
+          }),
+          new Promise<never>((_, reject) =>
+            setTimeout(() => reject(new Error(`Advisor timeout after ${params.timeoutMs}ms`)), params.timeoutMs)
+          ),
+        ]);
+        if (response.text) {
+          return response.text;
+        }
+      } catch (err) {
+        recordGeminiModelFailure(model, err);
+        console.warn(
+          `[SlidePhotoAdvisor] ${params.taskName} via ${model} failed:`,
+          err instanceof Error ? err.message : err
+        );
+      }
+    }
+  }
+
+  if (hasConfiguredBackupProviders()) {
+    try {
+      const backup = await generateWithBackupProviders({
+        taskName: params.taskName,
+        systemInstruction: params.backupSystemInstruction,
+        prompt: params.prompt,
+        expectJson: true,
+        maxTokens: params.maxTokens,
+        timeoutMs: params.timeoutMs,
+      });
+      return backup.text;
+    } catch (backupErr) {
+      console.warn(
+        `[SlidePhotoAdvisor] ${params.taskName} backup provider failed:`,
+        backupErr instanceof Error ? backupErr.message : backupErr
+      );
+    }
+  }
+
+  return undefined;
 }
 
 function parseJsonSafe<T>(raw: string | undefined, fallback: T): T {
@@ -133,54 +207,17 @@ Return strictly valid JSON: { "concepts": [ { "conceptTitleAr": "...", "reasonAr
     required: ['concepts'],
   };
 
-  let rawText: string | undefined;
-
-  try {
-    const ai = createGeminiClient();
-    if (ai) {
-      const response = await ai.models.generateContent({
-        model: FAST_MODEL,
-        contents: prompt,
-        config: {
-          systemInstruction:
-            'You are a documentary educational photo curator. Output strictly valid JSON matching the schema. Always use realistic photographable concrete subjects.',
-          thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
-          responseMimeType: 'application/json',
-          responseSchema: schema,
-        },
-      });
-      rawText = response.text;
-    } else if (hasConfiguredBackupProviders()) {
-      const backup = await generateWithBackupProviders({
-        taskName: 'suggestPhotoConceptsForSlide',
-        systemInstruction:
-          'You are a documentary educational photo curator. Output strictly valid JSON with a "concepts" array.',
-        prompt,
-        expectJson: true,
-        maxTokens: 900,
-        timeoutMs: 14_000,
-      });
-      rawText = backup.text;
-    }
-  } catch (err) {
-    console.warn('[SlidePhotoAdvisor] Primary concept suggestion failed, trying backup:', err instanceof Error ? err.message : err);
-    if (hasConfiguredBackupProviders()) {
-      try {
-        const backup = await generateWithBackupProviders({
-          taskName: 'suggestPhotoConceptsForSlide_fallback',
-          systemInstruction:
-            'You are a documentary educational photo curator. Output strictly valid JSON with a "concepts" array.',
-          prompt,
-          expectJson: true,
-          maxTokens: 900,
-          timeoutMs: 14_000,
-        });
-        rawText = backup.text;
-      } catch {
-        // Fall through to deterministic fallback below
-      }
-    }
-  }
+  const rawText = await generateAdvisorJson({
+    taskName: 'suggestPhotoConceptsForSlide',
+    systemInstruction:
+      'You are a documentary educational photo curator. Output strictly valid JSON matching the schema. Always use realistic photographable concrete subjects.',
+    backupSystemInstruction:
+      'You are a documentary educational photo curator. Output strictly valid JSON with a "concepts" array.',
+    prompt,
+    schema,
+    maxTokens: 900,
+    timeoutMs: 14_000,
+  });
 
   const parsed = parseJsonSafe<{ concepts?: SlidePhotoConceptPlan[] }>(rawText, { concepts: [] });
   const seen = new Set<string>();
@@ -265,37 +302,16 @@ Return strictly valid JSON: { "plans": [ { "slideId": "...", "needsPhoto": true,
     required: ['plans'],
   };
 
-  let rawText: string | undefined;
-
-  try {
-    const ai = createGeminiClient();
-    if (ai) {
-      const res = await ai.models.generateContent({
-        model: FAST_MODEL,
-        contents: prompt,
-        config: {
-          systemInstruction:
-            'You are a documentary photo editor for Arabic school & Islamic education presentations. Output strictly valid JSON.',
-          thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
-          responseMimeType: 'application/json',
-          responseSchema: schema,
-        },
-      });
-      rawText = res.text;
-    } else if (hasConfiguredBackupProviders()) {
-      const backup = await generateWithBackupProviders({
-        taskName: 'planDeckPhotoQueriesWithAi',
-        systemInstruction: 'Output strictly valid JSON with a "plans" array.',
-        prompt,
-        expectJson: true,
-        maxTokens: 1600,
-        timeoutMs: 18_000,
-      });
-      rawText = backup.text;
-    }
-  } catch (err) {
-    console.warn('[SlidePhotoAdvisor] Deck batch plan failed:', err instanceof Error ? err.message : err);
-  }
+  const rawText = await generateAdvisorJson({
+    taskName: 'planDeckPhotoQueriesWithAi',
+    systemInstruction:
+      'You are a documentary photo editor for Arabic school & Islamic education presentations. Output strictly valid JSON.',
+    backupSystemInstruction: 'Output strictly valid JSON with a "plans" array.',
+    prompt,
+    schema,
+    maxTokens: 1600,
+    timeoutMs: 18_000,
+  });
 
   const parsed = parseJsonSafe<{ plans?: DeckSlidePhotoPlan[] }>(rawText, { plans: [] });
   for (const plan of parsed.plans || []) {
@@ -381,36 +397,16 @@ Return strictly valid JSON: { "plans": [ { "cardId": "...", "englishQuery": "...
     required: ['plans'],
   };
 
-  let rawText: string | undefined;
-  try {
-    const ai = createGeminiClient();
-    if (ai) {
-      const res = await ai.models.generateContent({
-        model: FAST_MODEL,
-        contents: prompt,
-        config: {
-          systemInstruction:
-            'You are a documentary photo editor for Arabic school & Islamic education flashcards. Output strictly valid JSON.',
-          thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
-          responseMimeType: 'application/json',
-          responseSchema: schema,
-        },
-      });
-      rawText = res.text;
-    } else if (hasConfiguredBackupProviders()) {
-      const backup = await generateWithBackupProviders({
-        taskName: 'planCardsPhotoQueriesWithAi',
-        systemInstruction: 'Output strictly valid JSON with a "plans" array.',
-        prompt,
-        expectJson: true,
-        maxTokens: 1400,
-        timeoutMs: 16_000,
-      });
-      rawText = backup.text;
-    }
-  } catch (err) {
-    console.warn('[SlidePhotoAdvisor] Flashcard batch plan failed:', err instanceof Error ? err.message : err);
-  }
+  const rawText = await generateAdvisorJson({
+    taskName: 'planCardsPhotoQueriesWithAi',
+    systemInstruction:
+      'You are a documentary photo editor for Arabic school & Islamic education flashcards. Output strictly valid JSON.',
+    backupSystemInstruction: 'Output strictly valid JSON with a "plans" array.',
+    prompt,
+    schema,
+    maxTokens: 1400,
+    timeoutMs: 16_000,
+  });
 
   const parsed = parseJsonSafe<{ plans?: FlashcardPhotoPlan[] }>(rawText, { plans: [] });
   for (const plan of parsed.plans || []) {

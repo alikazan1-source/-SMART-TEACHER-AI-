@@ -49,6 +49,7 @@ import {
   Trophy,
   Undo2,
   Users,
+  X,
 } from 'lucide-react';
 import type {
   AppLanguage,
@@ -167,9 +168,11 @@ import {
   normalizeDifficultyLevel,
 } from '../services/questionBankExporter';
 import { DifficultyFilterBar } from './DifficultyFilterBar';
+import { QuestionDifficultySelector } from './QuestionDifficultySelector';
 import { EditorHistoryToolbar, type AutosaveVisualState } from './EditorHistoryToolbar';
 import { ModuleQuickActionsMenu } from './ModuleQuickActionsMenu';
 import { WorkspaceCompletionProgressBar } from './WorkspaceCompletionProgressBar';
+import { WorkspaceStudentProgressWidget } from './WorkspaceStudentProgressWidget';
 import { WorkspaceQuickNavBar } from './WorkspaceQuickNavBar';
 import { useUndoableDraft } from '../hooks/useUndoableDraft';
 import { syncOutputsFromApprovedLesson } from '../services/outputSync';
@@ -193,6 +196,7 @@ import {
   fetchProjectRevisions,
   fetchSharedActivityResults,
   setProjectArchiveStatus,
+  subscribeSharedActivityResults,
   toggleProjectShareLink,
   updateProjectInCloud,
 } from '../services/projectService';
@@ -305,8 +309,21 @@ export const ProjectWorkspace: React.FC<ProjectWorkspaceProps> = ({
   const [lastAutoSavedAt, setLastAutoSavedAt] = useState<string>('');
   const [studentSubmissions, setStudentSubmissions] = useState<SharedSubmission[]>([]);
   const [loadingSubmissions, setLoadingSubmissions] = useState(false);
+  const [liveSubmissionsConnected, setLiveSubmissionsConnected] = useState(false);
   const [exportingResults, setExportingResults] = useState<'excel' | 'pdf' | null>(null);
   const [exportingSummaryPdf, setExportingSummaryPdf] = useState(false);
+  const [summaryPdfToast, setSummaryPdfToast] = useState<{
+    title: string;
+    detail: string;
+  } | null>(null);
+  const summaryPdfToastTimerRef = useRef<number | null>(null);
+  useEffect(() => {
+    return () => {
+      if (summaryPdfToastTimerRef.current) {
+        window.clearTimeout(summaryPdfToastTimerRef.current);
+      }
+    };
+  }, []);
   const [exportingDocx, setExportingDocx] = useState(false);
   const effectiveUid = currentUserUid ?? auth.currentUser?.uid ?? null;
   const isCollaborator = Boolean(effectiveUid && project.ownerId && effectiveUid !== project.ownerId);
@@ -475,6 +492,21 @@ export const ProjectWorkspace: React.FC<ProjectWorkspaceProps> = ({
           ? 'تم إنشاء وتنزيل ملخص خطة الدرس بصيغة PDF بنجاح.'
           : 'Lesson plan summary exported as a formatted PDF.'
       );
+      if (summaryPdfToastTimerRef.current) {
+        window.clearTimeout(summaryPdfToastTimerRef.current);
+      }
+      setSummaryPdfToast({
+        title: isRtl
+          ? 'تم تصدير ملخص الدرس إلى PDF بنجاح'
+          : 'Lesson Summary Exported to PDF',
+        detail: isRtl
+          ? `تم حفظ ملخص درس «${project.title}» بصيغة PDF في مجلد التنزيلات جاهزًا للطباعة أو المشاركة.`
+          : `Saved the formatted PDF summary for "${project.title}" to your Downloads folder, ready to print or share.`,
+      });
+      summaryPdfToastTimerRef.current = window.setTimeout(() => {
+        setSummaryPdfToast(null);
+        summaryPdfToastTimerRef.current = null;
+      }, 6500);
     } catch (err) {
       openGenerationErrorModal(err, 'export:summary-pdf', () => handleDirectExportSummaryPdf());
     } finally {
@@ -522,10 +554,18 @@ export const ProjectWorkspace: React.FC<ProjectWorkspaceProps> = ({
     setActivityLog(loadLessonActivityLog(initialProject.id));
   }, [initialProject.id]);
 
-  // Apply live remote updates pushed from App's Firestore listener (e.g. admin edits, archive, or share revocation)
-  // even when real-time collaboration mode is off so the teacher never needs to manually refresh.
+  // Apply live remote updates AND seamless background hydration (lightweight index -> full lesson)
   useEffect(() => {
     if (initialProject.id !== project.id) return;
+
+    const justHydratedFull = Boolean(project.isLightweightIndex && !initialProject.isLightweightIndex);
+    if (justHydratedFull) {
+      lastAppliedRemoteEditIdRef.current = initialProject.lastEditedBy?.editId || '';
+      setProject(initialProject);
+      setDirty(false);
+      return;
+    }
+
     const incomingEditId = initialProject.lastEditedBy?.editId || '';
     if (incomingEditId && incomingEditId === lastWrittenEditIdRef.current) return;
 
@@ -590,7 +630,7 @@ export const ProjectWorkspace: React.FC<ProjectWorkspaceProps> = ({
           : `Lesson automatically synced with latest update from ${editorLabel}`
       );
     }
-  }, [initialProject, project.id, project.updatedAt, project.revisionCount, project.status, project.isShared, project.shareToken, effectiveUid, isRtl]);
+  }, [initialProject, project.id, project.isLightweightIndex, project.updatedAt, project.revisionCount, project.status, project.isShared, project.shareToken, effectiveUid, isRtl]);
 
   // Real-time Firestore listener for collaborative lessons (owner & invited colleagues)
   useEffect(() => {
@@ -711,6 +751,7 @@ export const ProjectWorkspace: React.FC<ProjectWorkspaceProps> = ({
       autoSaving ||
       isDemoMode ||
       project.isDemoSample ||
+      project.isLightweightIndex ||
       project.status === 'archived' ||
       !project.ownerId ||
       project.ownerId === 'demo'
@@ -791,6 +832,7 @@ export const ProjectWorkspace: React.FC<ProjectWorkspaceProps> = ({
       !dirty ||
       isDemoMode ||
       project.isDemoSample ||
+      project.isLightweightIndex ||
       project.status === 'archived' ||
       !project.ownerId ||
       project.ownerId === 'demo'
@@ -815,7 +857,7 @@ export const ProjectWorkspace: React.FC<ProjectWorkspaceProps> = ({
 
   useEffect(() => {
     setActiveTab(initialTab);
-  }, [initialTab]);
+  }, [initialTab, initialProject.id]);
 
   useEffect(() => {
     const uidKey = project.ownerId || 'demo';
@@ -825,7 +867,7 @@ export const ProjectWorkspace: React.FC<ProjectWorkspaceProps> = ({
   }, [project.id, project.ownerId]);
 
   const loadStudentSubmissions = React.useCallback(async () => {
-    if (!project.isShared || !project.shareToken || isDemoMode) {
+    if (!project.isShared || !project.shareToken || isDemoMode || isCollaborator) {
       setStudentSubmissions([]);
       return;
     }
@@ -838,7 +880,55 @@ export const ProjectWorkspace: React.FC<ProjectWorkspaceProps> = ({
     } finally {
       setLoadingSubmissions(false);
     }
-  }, [project.isShared, project.shareToken, isDemoMode]);
+  }, [project.isShared, project.shareToken, isDemoMode, isCollaborator]);
+
+  // Real-time visibility-managed Firestore subscription to student task completions
+  useEffect(() => {
+    const canSubscribeLive = Boolean(
+      project.isShared &&
+        project.shareToken &&
+        !isDemoMode &&
+        !project.isDemoSample &&
+        isOnline &&
+        !isCollaborator &&
+        effectiveUid
+    );
+
+    if (!canSubscribeLive || !project.shareToken) {
+      setLiveSubmissionsConnected(false);
+      if (!project.isShared || !project.shareToken) {
+        setStudentSubmissions([]);
+      }
+      return;
+    }
+
+    setLoadingSubmissions(true);
+    const unsubscribe = subscribeSharedActivityResults(
+      project.shareToken,
+      (list) => {
+        setStudentSubmissions(list);
+        setLoadingSubmissions(false);
+        setLiveSubmissionsConnected(true);
+      },
+      () => {
+        setLoadingSubmissions(false);
+        setLiveSubmissionsConnected(false);
+      }
+    );
+
+    return () => {
+      setLiveSubmissionsConnected(false);
+      unsubscribe();
+    };
+  }, [
+    project.isShared,
+    project.shareToken,
+    project.isDemoSample,
+    isDemoMode,
+    isOnline,
+    isCollaborator,
+    effectiveUid,
+  ]);
 
   useEffect(() => {
     if (activeTab === 'history' && !isDemoMode && project.ownerId && project.ownerId !== 'demo') {
@@ -854,11 +944,28 @@ export const ProjectWorkspace: React.FC<ProjectWorkspaceProps> = ({
         .catch(() => setAssets([]))
         .finally(() => setLoadingAssets(false));
 
-      void loadStudentSubmissions();
-    } else if (activeTab === 'downloads' && !isDemoMode && project.isShared && project.shareToken) {
+      if (!liveSubmissionsConnected) {
+        void loadStudentSubmissions();
+      }
+    } else if (
+      activeTab === 'downloads' &&
+      !isDemoMode &&
+      project.isShared &&
+      project.shareToken &&
+      !liveSubmissionsConnected
+    ) {
       void loadStudentSubmissions();
     }
-  }, [activeTab, isDemoMode, project.id, project.ownerId, project.isShared, project.shareToken, loadStudentSubmissions]);
+  }, [
+    activeTab,
+    isDemoMode,
+    project.id,
+    project.ownerId,
+    project.isShared,
+    project.shareToken,
+    liveSubmissionsConnected,
+    loadStudentSubmissions,
+  ]);
 
   const handleToggleOfflinePin = async () => {
     const uidKey = project.ownerId || 'demo';
@@ -951,6 +1058,33 @@ export const ProjectWorkspace: React.FC<ProjectWorkspaceProps> = ({
         questionBank: nextBank,
       },
       isRtl ? 'إعادة ترتيب أسئلة بنك الأسئلة' : 'Reordered Question Bank items'
+    );
+  };
+
+  const handleUpdateQuestionBankDifficulty = (
+    targetQuestion: QuestionBankItem,
+    nextDifficulty: DifficultyLevelKey
+  ) => {
+    const bank = project.questionBank || [];
+    const targetIdx = bank.findIndex(
+      (item) =>
+        item === targetQuestion ||
+        (targetQuestion.id && item.id === targetQuestion.id) ||
+        item.question === targetQuestion.question
+    );
+    if (targetIdx < 0) return;
+    if (normalizeDifficultyLevel(bank[targetIdx].difficulty) === nextDifficulty) return;
+    const nextBank = bank.map((item, i) =>
+      i === targetIdx ? { ...item, difficulty: nextDifficulty } : item
+    );
+    handleLocalChange(
+      {
+        ...project,
+        questionBank: nextBank,
+      },
+      isRtl
+        ? `تحديث مستوى صعوبة السؤال (${getDifficultyLabel(nextDifficulty, lang)})`
+        : `Updated question difficulty (${getDifficultyLabel(nextDifficulty, lang)})`
     );
   };
 
@@ -1511,6 +1645,17 @@ export const ProjectWorkspace: React.FC<ProjectWorkspaceProps> = ({
               </button>
             </div>
 
+            {project.isLightweightIndex && (
+              <div className="inline-flex items-center gap-2 text-xs font-semibold text-[#A58032] dark:text-[#D8BA75] pt-0.5">
+                <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
+                <span>
+                  {isRtl
+                    ? 'جارٍ استكمال تحميل تفاصيل الدرس الكاملة...'
+                    : 'Loading full lesson content...'}
+                </span>
+              </div>
+            )}
+
             {(isCollaborationLive || remoteSyncNotice) && (
               <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs pt-0.5">
                 {isCollaborationLive && (
@@ -1969,6 +2114,24 @@ export const ProjectWorkspace: React.FC<ProjectWorkspaceProps> = ({
           activeTab={activeTab}
           lang={lang}
           onSelectModule={(modId) => setActiveTab(modId)}
+        />
+
+        {/* Real-Time Interactive Student Task Completion Tracker */}
+        <WorkspaceStudentProgressWidget
+          project={project}
+          submissions={studentSubmissions}
+          lang={lang}
+          isLiveConnected={liveSubmissionsConnected}
+          loading={loadingSubmissions}
+          isDemoMode={isDemoMode || Boolean(project.isDemoSample)}
+          isOnline={isOnline}
+          isCollaborator={isCollaborator}
+          onOpenStudentQr={() => setQrExportModalOpen(true)}
+          onOpenResultsHub={() => setActiveTab('downloads')}
+          onOpenTaskStudio={(taskType) =>
+            setActiveTab(taskType === 'competition' ? 'competition' : 'game')
+          }
+          onRefresh={() => void loadStudentSubmissions()}
         />
 
         {/* Inline Approved Lesson Duration Editor (auto-recalculates lesson plan timings) */}
@@ -3150,7 +3313,7 @@ export const ProjectWorkspace: React.FC<ProjectWorkspaceProps> = ({
                             <strong className="text-[#0B1F3A] dark:text-slate-100">
                               {getBloomLabel(normalizeBloomLevel(q.bloomLevel), lang)}
                             </strong>{' '}
-                            · {getDifficultyLabel(q.difficulty, lang)} ·{' '}
+                            ·{' '}
                             {q.origin === 'source'
                               ? isRtl
                                 ? 'من المصدر'
@@ -3162,30 +3325,38 @@ export const ProjectWorkspace: React.FC<ProjectWorkspaceProps> = ({
                           </span>
                         </div>
 
-                        {filteredQuestions.length > 1 && (
-                          <div className="flex items-center gap-1 shrink-0">
-                            <button
-                              type="button"
-                              disabled={idx === 0}
-                              onClick={() => moveVisibleBy(-1)}
-                              title={isRtl ? 'تحريك السؤال للأعلى' : 'Move question up'}
-                              aria-label={isRtl ? 'تحريك السؤال للأعلى' : 'Move question up'}
-                              className="p-1.5 rounded-lg border border-slate-200 dark:border-slate-700 text-slate-500 hover:text-[#0B1F3A] dark:hover:text-white hover:border-[#C6A253] disabled:opacity-30 transition-colors"
-                            >
-                              <ArrowUp className="w-3.5 h-3.5" />
-                            </button>
-                            <button
-                              type="button"
-                              disabled={idx === filteredQuestions.length - 1}
-                              onClick={() => moveVisibleBy(1)}
-                              title={isRtl ? 'تحريك السؤال للأسفل' : 'Move question down'}
-                              aria-label={isRtl ? 'تحريك السؤال للأسفل' : 'Move question down'}
-                              className="p-1.5 rounded-lg border border-slate-200 dark:border-slate-700 text-slate-500 hover:text-[#0B1F3A] dark:hover:text-white hover:border-[#C6A253] disabled:opacity-30 transition-colors"
-                            >
-                              <ArrowDown className="w-3.5 h-3.5" />
-                            </button>
-                          </div>
-                        )}
+                        <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                          <QuestionDifficultySelector
+                            value={q.difficulty}
+                            onChange={(next) => handleUpdateQuestionBankDifficulty(q, next)}
+                            lang={lang}
+                            size="xs"
+                          />
+                          {filteredQuestions.length > 1 && (
+                            <div className="flex items-center gap-1 shrink-0">
+                              <button
+                                type="button"
+                                disabled={idx === 0}
+                                onClick={() => moveVisibleBy(-1)}
+                                title={isRtl ? 'تحريك السؤال للأعلى' : 'Move question up'}
+                                aria-label={isRtl ? 'تحريك السؤال للأعلى' : 'Move question up'}
+                                className="p-1.5 rounded-lg border border-slate-200 dark:border-slate-700 text-slate-500 hover:text-[#0B1F3A] dark:hover:text-white hover:border-[#C6A253] disabled:opacity-30 transition-colors"
+                              >
+                                <ArrowUp className="w-3.5 h-3.5" />
+                              </button>
+                              <button
+                                type="button"
+                                disabled={idx === filteredQuestions.length - 1}
+                                onClick={() => moveVisibleBy(1)}
+                                title={isRtl ? 'تحريك السؤال للأسفل' : 'Move question down'}
+                                aria-label={isRtl ? 'تحريك السؤال للأسفل' : 'Move question down'}
+                                className="p-1.5 rounded-lg border border-slate-200 dark:border-slate-700 text-slate-500 hover:text-[#0B1F3A] dark:hover:text-white hover:border-[#C6A253] disabled:opacity-30 transition-colors"
+                              >
+                                <ArrowDown className="w-3.5 h-3.5" />
+                              </button>
+                            </div>
+                          )}
+                        </div>
                       </div>
                       <p className="text-sm font-bold text-[#0B1F3A] dark:text-slate-100">
                         {idx + 1}. {q.question}
@@ -3883,6 +4054,13 @@ export const ProjectWorkspace: React.FC<ProjectWorkspaceProps> = ({
             schoolName={schoolName}
             schoolLogoUrl={schoolLogoUrl}
             initialProjectId={project.id}
+            onUpdateQuestionDifficulty={(projectId, questionId, questionText, nextDiff) => {
+              if (projectId !== project.id) return;
+              const match = (project.questionBank || []).find(
+                (item) => (questionId && item.id === questionId) || item.question === questionText
+              );
+              if (match) handleUpdateQuestionBankDifficulty(match, nextDiff);
+            }}
             onClose={() => setExamBuilderOpen(false)}
             onNotify={handleChildNotify}
           />
@@ -3971,6 +4149,34 @@ export const ProjectWorkspace: React.FC<ProjectWorkspaceProps> = ({
           )}
           <span>{saving || autoSaving ? (isRtl ? 'جارٍ الحفظ...' : 'Saving...') : isRtl ? 'حفظ التعديلات' : 'Save Changes'}</span>
         </button>
+      )}
+
+      {summaryPdfToast && (
+        <div
+          role="status"
+          aria-live="polite"
+          className="fixed bottom-20 sm:bottom-5 inset-x-4 sm:inset-x-auto sm:end-5 z-[70] max-w-md w-full bg-[#14532D] text-white border border-[#C6A253]/70 rounded-xl shadow-2xl px-4 py-3.5 flex items-start justify-between gap-3 no-print transition-all duration-200"
+        >
+          <div className="flex items-start gap-2.5 min-w-0">
+            <CheckCircle2 className="w-4 h-4 text-[#E5C97B] shrink-0 mt-0.5" />
+            <div className="min-w-0 space-y-0.5">
+              <p className="text-xs font-extrabold text-white leading-snug">
+                {summaryPdfToast.title}
+              </p>
+              <p className="text-[11px] text-emerald-100 leading-relaxed">
+                {summaryPdfToast.detail}
+              </p>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={() => setSummaryPdfToast(null)}
+            aria-label={isRtl ? 'إغلاق الإشعار' : 'Dismiss notification'}
+            className="p-1 rounded-md text-emerald-100 hover:text-white hover:bg-white/10 transition-colors shrink-0"
+          >
+            <X className="w-3.5 h-3.5" />
+          </button>
+        </div>
       )}
 
       <GenerationErrorModal

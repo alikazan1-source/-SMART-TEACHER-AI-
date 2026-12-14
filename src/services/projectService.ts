@@ -2125,12 +2125,51 @@ export async function fetchSharedActivityResults(shareToken: string): Promise<Sh
     const snap = await getDocs(
       query(collection(db, 'sharedProjects', safeToken, 'submissions'), limit(150))
     );
-    return snap.docs
+    const items = snap.docs
       .map((d) => ({ ...(d.data() as Omit<SharedSubmission, 'id'>), id: d.id }))
       .sort((a, b) => extractMillis(b.createdAt) - extractMillis(a.createdAt));
+    recordFirestoreRead(estimateObjectUtf8Bytes(items), Math.max(1, snap.docs.length));
+    return items;
   } catch (err) {
     handleFirestoreError(err, OperationType.LIST, path);
   }
+}
+
+/**
+ * Real-time visibility-aware Firestore subscription to student task submissions
+ * under `sharedProjects/{shareToken}/submissions`. Automatically pauses when the
+ * browser tab is hidden to conserve Firestore Enterprise real-time update units.
+ */
+export function subscribeSharedActivityResults(
+  shareToken: string,
+  onData: (submissions: SharedSubmission[]) => void,
+  onError?: (err: unknown) => void
+): () => void {
+  const safeToken = sanitizeId(shareToken);
+  const path = `sharedProjects/${safeToken}/submissions`;
+  const q = query(collection(db, 'sharedProjects', safeToken, 'submissions'), limit(150));
+
+  return createVisibilityManagedSubscription(() =>
+    onSnapshot(
+      q,
+      (snap) => {
+        const items = snap.docs
+          .map((d) => ({ ...(d.data() as Omit<SharedSubmission, 'id'>), id: d.id }))
+          .sort((a, b) => extractMillis(b.createdAt) - extractMillis(a.createdAt));
+        recordFirestoreRead(estimateObjectUtf8Bytes(items), Math.max(1, snap.docs.length), {
+          isRealtime: true,
+        });
+        onData(items);
+      },
+      (err) => {
+        try {
+          handleFirestoreError(err, OperationType.LIST, path);
+        } catch (wrappedErr) {
+          onError?.(wrappedErr);
+        }
+      }
+    )
+  );
 }
 
 export async function deleteSharedActivityResult(shareToken: string, submissionId: string): Promise<void> {

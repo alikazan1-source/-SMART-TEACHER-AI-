@@ -17,6 +17,7 @@ import {
   FileUp,
   Folder,
   FolderDown,
+  FolderKanban,
   FolderOpen,
   Globe,
   Image as ImageIcon,
@@ -150,6 +151,7 @@ import type {
   LessonScheduleMeta,
   PlatformSettings,
   ProjectStatus,
+  RequestedLessonOutput,
   TeacherDirectoryEntry,
   TeacherProfile,
 } from './types/lesson';
@@ -193,6 +195,10 @@ import { DashboardHeaderStatsWidget } from './components/DashboardHeaderStatsWid
 import { HeaderLessonBreadcrumb } from './components/HeaderLessonBreadcrumb';
 import { ScrollToTopButton } from './components/ScrollToTopButton';
 import { stripAdaptedTitleSuffix } from './utils/officialPrepHelper';
+import {
+  createWorkspaceOpenGuard,
+  resolveInstantWorkspaceProject,
+} from './utils/workspaceNavigationHelper';
 
 const PENDING_LOGIN_META_KEY = 'smart_teacher_pending_login_meta_v1';
 const SIDEBAR_COLLAPSED_STORAGE_KEY = 'smart_teacher_sidebar_collapsed_v1';
@@ -251,9 +257,18 @@ const QuickShareLessonModal = lazy(() =>
 const NewProjectWizard = lazy(() =>
   import('./components/NewProjectWizard').then((m) => ({ default: m.NewProjectWizard }))
 );
-const ProjectWorkspace = lazy(() =>
-  import('./components/ProjectWorkspace').then((m) => ({ default: m.ProjectWorkspace }))
-);
+const loadProjectWorkspaceModule = () =>
+  import('./components/ProjectWorkspace').then((m) => ({ default: m.ProjectWorkspace }));
+let projectWorkspacePreloadPromise: Promise<unknown> | null = null;
+const preloadProjectWorkspace = () => {
+  if (!projectWorkspacePreloadPromise) {
+    projectWorkspacePreloadPromise = loadProjectWorkspaceModule().catch(() => {
+      projectWorkspacePreloadPromise = null;
+    });
+  }
+  return projectWorkspacePreloadPromise;
+};
+const ProjectWorkspace = lazy(loadProjectWorkspaceModule);
 const AccountSettingsView = lazy(() =>
   import('./components/AccountSettingsView').then((m) => ({ default: m.AccountSettingsView }))
 );
@@ -286,6 +301,9 @@ const StudentToolsView = lazy(() =>
 );
 const ResultsDownloadsHub = lazy(() =>
   import('./components/ResultsDownloadsHub').then((m) => ({ default: m.ResultsDownloadsHub }))
+);
+const ExecutedProjectsHub = lazy(() =>
+  import('./components/ExecutedProjectsHub').then((m) => ({ default: m.ExecutedProjectsHub }))
 );
 const InviteColleaguesView = lazy(() =>
   import('./components/InviteColleaguesView').then((m) => ({ default: m.InviteColleaguesView }))
@@ -344,6 +362,7 @@ const LazyFallback: React.FC<{ isRtl?: boolean }> = ({ isRtl = true }) => (
 
 type NavSection =
   | 'dashboard'
+  | 'executed-projects'
   | 'lesson-bank'
   | 'downloads'
   | 'calendar'
@@ -368,6 +387,7 @@ function parseHashRoute(): { route: TopRoute; section: NavSection } {
   if (hash === '/register') return { route: 'register', section: 'dashboard' };
   if (hash === '/reset') return { route: 'reset', section: 'dashboard' };
   if (hash === '/dashboard') return { route: 'app', section: 'dashboard' };
+  if (hash === '/executed-projects') return { route: 'app', section: 'executed-projects' };
   if (hash === '/lesson-bank') return { route: 'app', section: 'lesson-bank' };
   if (hash === '/downloads') return { route: 'app', section: 'downloads' };
   if (hash === '/calendar') return { route: 'app', section: 'calendar' };
@@ -387,6 +407,8 @@ function parseHashRoute(): { route: TopRoute; section: NavSection } {
 
 function sectionToHash(sec: NavSection): string {
   switch (sec) {
+    case 'executed-projects':
+      return '#/executed-projects';
     case 'lesson-bank':
       return '#/lesson-bank';
     case 'downloads':
@@ -520,6 +542,7 @@ function SmartTeacherPlatform({
   const [hydratingProjectId, setHydratingProjectId] = useState<string | null>(null);
   const [hydratingProjectTitle, setHydratingProjectTitle] = useState<string>('');
   const hydratingInFlightRef = useRef<Map<string, Promise<LessonProject>>>(new Map());
+  const workspaceOpenGuardRef = useRef(createWorkspaceOpenGuard());
   const [focusedHomeProjectId, setFocusedHomeProjectId] = useState<string>('');
   const [homeGenerating, setHomeGenerating] = useState<boolean>(false);
   const [homeGeneratingModuleId, setHomeGeneratingModuleId] = useState<LessonModuleId | null>(null);
@@ -545,6 +568,7 @@ function SmartTeacherPlatform({
   const [wizardInitialMode, setWizardInitialMode] = useState<'quick' | 'detailed'>('quick');
   const [pendingUploadFiles, setPendingUploadFiles] = useState<File[]>([]);
   const [pendingInitialNotes, setPendingInitialNotes] = useState<string>('');
+  const [pendingRequestedOutputs, setPendingRequestedOutputs] = useState<RequestedLessonOutput[] | undefined>(undefined);
   const [homeDragOver, setHomeDragOver] = useState(false);
   const [showLatestUpdates, setShowLatestUpdates] = useState(false);
   const homeFileInputRef = useRef<HTMLInputElement | null>(null);
@@ -626,6 +650,31 @@ function SmartTeacherPlatform({
       liveToastTimerRef.current = null;
     }, 7500);
   };
+  const [exportConfirmToast, setExportConfirmToast] = useState<{
+    id: number;
+    title: string;
+    detail: string;
+  } | null>(null);
+  const exportToastTimerRef = useRef<number | null>(null);
+
+  const pushExportConfirmToast = (title: string, detail: string) => {
+    if (exportToastTimerRef.current) {
+      window.clearTimeout(exportToastTimerRef.current);
+    }
+    setExportConfirmToast({ id: Date.now(), title, detail });
+    exportToastTimerRef.current = window.setTimeout(() => {
+      setExportConfirmToast(null);
+      exportToastTimerRef.current = null;
+    }, 6500);
+  };
+
+  useEffect(() => {
+    return () => {
+      if (exportToastTimerRef.current) {
+        window.clearTimeout(exportToastTimerRef.current);
+      }
+    };
+  }, []);
   const [sharedToken, setSharedToken] = useState<string | null>(() => {
     const params = new URLSearchParams(window.location.search);
     return params.get('share');
@@ -669,6 +718,7 @@ function SmartTeacherPlatform({
     const parsed = parseHashRoute();
     setTopRoute(parsed.route);
     if (parsed.route === 'app') {
+      workspaceOpenGuardRef.current.cancel();
       setSection(parsed.section);
       setActiveProject(null);
       if (!user) {
@@ -685,6 +735,7 @@ function SmartTeacherPlatform({
       const parsed = parseHashRoute();
       setTopRoute(parsed.route);
       if (parsed.route === 'app') {
+        workspaceOpenGuardRef.current.cancel();
         setSection(parsed.section);
         setActiveProject(null);
         if (!auth.currentUser) {
@@ -696,6 +747,27 @@ function SmartTeacherPlatform({
     window.addEventListener('hashchange', onHashChange);
     return () => window.removeEventListener('hashchange', onHashChange);
   }, []);
+
+  // Warm the ProjectWorkspace lazy bundle during browser idle time so first click opens at 0ms
+  useEffect(() => {
+    if (topRoute !== 'app' || activeProject) return;
+    const win = window as Window & {
+      requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number;
+      cancelIdleCallback?: (id: number) => void;
+    };
+    if (typeof win.requestIdleCallback === 'function') {
+      const idleId = win.requestIdleCallback(() => {
+        void preloadProjectWorkspace();
+      }, { timeout: 1800 });
+      return () => {
+        win.cancelIdleCallback?.(idleId);
+      };
+    }
+    const timer = window.setTimeout(() => {
+      void preloadProjectWorkspace();
+    }, 900);
+    return () => window.clearTimeout(timer);
+  }, [topRoute, activeProject]);
 
   // Sync HTML dir & lang attributes
   useEffect(() => {
@@ -2122,23 +2194,54 @@ function SmartTeacherPlatform({
     return results;
   };
 
-  const openProject = (proj: LessonProject, tab: WorkspaceTab = 'hub') => {
-    setFocusedHomeProjectId(proj.id);
-    setWorkspaceTab(tab);
-    if (typeof window !== 'undefined') {
-      window.scrollTo({ top: 0, behavior: 'smooth' });
-    }
-    if (!proj.isLightweightIndex || isDemoSession || proj.isDemoSample || !user) {
-      setActiveProject(proj);
+  const prefetchProjectForWorkspace = (proj?: LessonProject | null) => {
+    void preloadProjectWorkspace();
+    if (!proj || !proj.isLightweightIndex || isDemoSession || proj.isDemoSample || !user) {
       return;
     }
+    if (hydratingInFlightRef.current.has(proj.id)) return;
+    void ensureFullProjectLoaded(proj).catch(() => {});
+  };
+
+  const openProject = (
+    proj: LessonProject,
+    tab: WorkspaceTab = 'hub',
+    fallbackFullProject?: LessonProject | null
+  ) => {
+    void preloadProjectWorkspace();
+    const openToken = workspaceOpenGuardRef.current.begin(proj.id);
+    const { instantProject, needsBackgroundHydration } = resolveInstantWorkspaceProject(
+      proj,
+      projects,
+      fallbackFullProject
+    );
+
+    // Synchronously transition active project, focused state, and target tab in one render frame (0ms lag)
+    setFocusedHomeProjectId(instantProject.id);
+    setWorkspaceTab(tab);
+    setMobileMenuOpen(false);
+    setQuickSearchOpen(false);
+    setActiveProject(instantProject);
+
+    if (typeof window !== 'undefined') {
+      window.scrollTo({ top: 0, behavior: 'auto' });
+    }
+
+    if (!needsBackgroundHydration || isDemoSession || proj.isDemoSample || !user) {
+      return;
+    }
+
     void ensureFullProjectLoaded(proj)
       .then((fullProj) => {
-        setActiveProject(fullProj);
+        if (!workspaceOpenGuardRef.current.isCurrent(openToken, proj.id)) return;
+        const resolved =
+          fullProj.isLightweightIndex && fallbackFullProject && !fallbackFullProject.isLightweightIndex
+            ? fallbackFullProject
+            : fullProj;
+        setActiveProject(resolved);
       })
       .catch(() => {
-        // Fallback cleanly to the available project data if cloud hydration transiently fails
-        setActiveProject(proj);
+        // Keep the immediately opened project intact if cloud hydration transiently fails
       });
   };
 
@@ -3070,6 +3173,7 @@ function SmartTeacherPlatform({
       items: [
         { id: 'dashboard', label: isRtl ? 'الرئيسية ودروسي' : 'Home & Lessons', icon: <LayoutDashboard className="w-4 h-4" /> },
         { id: 'new', label: isRtl ? 'رفع درس جديد (PDF)' : 'Upload Lesson (PDF)', icon: <FileUp className="w-4 h-4" /> },
+        { id: 'executed-projects', label: isRtl ? 'المشاريع المنفذة' : 'Executed Projects', icon: <FolderKanban className="w-4 h-4" /> },
         { id: 'lesson-bank', label: isRtl ? 'بنك الحصص والبحث بالآية' : 'Smart Lesson Bank', icon: <Archive className="w-4 h-4" /> },
         { id: 'downloads', label: isRtl ? 'النتائج والتنزيلات' : 'Results & Downloads', icon: <FolderDown className="w-4 h-4" /> },
       ],
@@ -3103,6 +3207,7 @@ function SmartTeacherPlatform({
     if (id === 'new') {
       setPendingUploadFiles([]);
       setPendingInitialNotes('');
+      setPendingRequestedOutputs(undefined);
       setWizardInitialMode('quick');
     }
     navigateToHash(sectionToHash(id));
@@ -3157,6 +3262,34 @@ function SmartTeacherPlatform({
             onClick={() => setLiveAdminUpdateToast(null)}
             aria-label={isRtl ? 'إغلاق الإشعار' : 'Dismiss'}
             className="p-1 rounded-md text-slate-300 hover:text-white hover:bg-white/10 transition-colors shrink-0"
+          >
+            <X className="w-3.5 h-3.5" />
+          </button>
+        </div>
+      )}
+
+      {exportConfirmToast && (
+        <div
+          role="status"
+          aria-live="polite"
+          className="fixed bottom-20 sm:bottom-5 inset-x-4 sm:inset-x-auto sm:end-5 z-[70] max-w-md w-full bg-[#14532D] text-white border border-[#C6A253]/70 rounded-xl shadow-2xl px-4 py-3.5 flex items-start justify-between gap-3 no-print transition-all duration-200"
+        >
+          <div className="flex items-start gap-2.5 min-w-0">
+            <CheckCircle2 className="w-4 h-4 text-[#E5C97B] shrink-0 mt-0.5" />
+            <div className="min-w-0 space-y-0.5">
+              <p className="text-xs font-extrabold text-white leading-snug">
+                {exportConfirmToast.title}
+              </p>
+              <p className="text-[11px] text-emerald-100 leading-relaxed">
+                {exportConfirmToast.detail}
+              </p>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={() => setExportConfirmToast(null)}
+            aria-label={isRtl ? 'إغلاق الإشعار' : 'Dismiss notification'}
+            className="p-1 rounded-md text-emerald-100 hover:text-white hover:bg-white/10 transition-colors shrink-0"
           >
             <X className="w-3.5 h-3.5" />
           </button>
@@ -3894,23 +4027,28 @@ function SmartTeacherPlatform({
                     openProject(created, 'hub');
                   }}
                   onUploadAnotherFile={() => {
+                    workspaceOpenGuardRef.current.cancel();
                     setActiveProject(null);
                     setWizardInitialMode('quick');
                     navigateToHash(sectionToHash('new'));
                   }}
                   onLeftCollaboration={() => {
+                    workspaceOpenGuardRef.current.cancel();
                     setCollaboratedProjects((prev) =>
                       prev.filter((p) => p.id !== activeProject.id)
                     );
                     setActiveProject(null);
                   }}
-                  onBack={() => setActiveProject(null)}
+                  onBack={() => {
+                    workspaceOpenGuardRef.current.cancel();
+                    setActiveProject(null);
+                  }}
                 />
               </Suspense>
             ) : section === 'new' ? (
               <Suspense fallback={<LazyFallback isRtl={isRtl} />}>
                 <NewProjectWizard
-                  key={`${wizardInitialMode}_${pendingUploadFiles.map((f) => `${f.name}_${f.size}`).join('_')}`}
+                  key={`${wizardInitialMode}_${(pendingRequestedOutputs || []).join(',')}_${pendingUploadFiles.map((f) => `${f.name}_${f.size}`).join('_')}`}
                   lang={lang}
                   userId={effectiveProfile.uid}
                   aiUsageCount={effectiveProfile.aiGenerationsCount || 0}
@@ -3939,12 +4077,14 @@ function SmartTeacherPlatform({
                   initialMode={wizardInitialMode}
                   initialFiles={pendingUploadFiles}
                   initialRawNotes={pendingInitialNotes}
+                  initialRequestedOutputs={pendingRequestedOutputs}
                   onClearTemplate={() => setSelectedTemplate(null)}
-                  onProjectCreated={(created) => {
+                  onProjectCreated={(created, initialTab) => {
                     recentlyCreatedProjectIdsRef.current.set(created.id, Date.now());
                     setSelectedTemplate(null);
                     setPendingUploadFiles([]);
                     setPendingInitialNotes('');
+                    setPendingRequestedOutputs(undefined);
                     setWizardInitialMode('quick');
                     setFocusedHomeProjectId(created.id);
                     setProjects((prev) => {
@@ -3953,11 +4093,12 @@ function SmartTeacherPlatform({
                       return next;
                     });
                     setTotalCloudProjectsCount((prev) => (prev !== null ? prev + 1 : prev));
-                    openProject(created, 'hub');
+                    openProject(created, initialTab || 'hub');
                   }}
                   onCancel={() => {
                     setPendingUploadFiles([]);
                     setPendingInitialNotes('');
+                    setPendingRequestedOutputs(undefined);
                     setWizardInitialMode('quick');
                     handleNavClick('dashboard');
                   }}
@@ -4066,9 +4207,43 @@ function SmartTeacherPlatform({
                   schoolName={effectiveProfile.schoolName}
                   schoolLogoUrl={effectiveProfile.schoolLogoDataUrl}
                   onHydrateProjects={hydrateProjectsBatch}
+                  onUpdateQuestionDifficulty={(projectId, questionId, questionText, nextDiff) => {
+                    const target = projects.find((p) => p.id === projectId);
+                    if (!target) return;
+                    const bank = target.questionBank || [];
+                    const idx = bank.findIndex(
+                      (q) => (questionId && q.id === questionId) || q.question === questionText
+                    );
+                    if (idx < 0 || bank[idx].difficulty === nextDiff) return;
+                    const updatedProject: LessonProject = {
+                      ...target,
+                      questionBank: bank.map((q, i) =>
+                        i === idx ? { ...q, difficulty: nextDiff } : q
+                      ),
+                      updatedAt: new Date().toISOString(),
+                    };
+                    void persistHomeGeneratedProject(updatedProject);
+                  }}
                   onNavigateTab={(tab) => handleNavClick(tab)}
                   onCreateNewProject={() => handleNavClick('new')}
                   onOpenProjectQuestions={(proj) => openProject(proj, 'questions')}
+                />
+              </Suspense>
+            ) : section === 'executed-projects' ? (
+              <Suspense fallback={<LazyFallback isRtl={isRtl} />}>
+                <ExecutedProjectsHub
+                  projects={projects}
+                  lang={lang}
+                  activeProjectId={focusedHomeProjectId}
+                  onPrefetchProject={prefetchProjectForWorkspace}
+                  onOpenProject={(proj, tab) => openProject(proj, tab || 'hub')}
+                  onCreateProjectWithOutputs={(outputs) => {
+                    setPendingUploadFiles([]);
+                    setPendingInitialNotes('');
+                    setPendingRequestedOutputs(outputs);
+                    setWizardInitialMode('quick');
+                    navigateToHash('#/new-project');
+                  }}
                 />
               </Suspense>
             ) : section === 'downloads' ? (
@@ -4467,57 +4642,40 @@ function SmartTeacherPlatform({
                           projects.find((p) => p.id === projId) ||
                           collaboratedProjects.find((p) => p.id === projId);
                         if (match) {
-                          if (!match.isLightweightIndex) {
-                            openProject(match, 'hub');
-                          } else {
-                            setWorkspaceTab('hub');
-                            setFocusedHomeProjectId(match.id);
-                            if (typeof window !== 'undefined') {
-                              window.scrollTo({ top: 0, behavior: 'smooth' });
-                            }
-                            void ensureFullProjectLoaded(match)
-                              .then((fullProj) => {
-                                setActiveProject(
-                                  fullProj.isLightweightIndex ? previewProj : fullProj
-                                );
-                              })
-                              .catch(() => {
-                                setActiveProject(previewProj);
-                              });
-                          }
+                          openProject(match, 'hub', previewProj);
                           return;
                         }
 
-                        // Lesson not in currently loaded page: fetch full project directly from Firestore with instant preview fallback
+                        // Lesson not in currently loaded page: open immediately with previewProj while fetching full owner doc silently
                         recentlyCreatedProjectIdsRef.current.set(projId, Date.now());
+                        const openToken = workspaceOpenGuardRef.current.begin(projId);
+                        void preloadProjectWorkspace();
                         setWorkspaceTab('hub');
                         setFocusedHomeProjectId(projId);
+                        setMobileMenuOpen(false);
+                        setQuickSearchOpen(false);
+                        setActiveProject(previewProj);
                         if (typeof window !== 'undefined') {
-                          window.scrollTo({ top: 0, behavior: 'smooth' });
+                          window.scrollTo({ top: 0, behavior: 'auto' });
                         }
                         if (!user || isDemoSession) {
-                          setActiveProject(previewProj);
                           return;
                         }
-                        setHydratingProjectId(projId);
-                        setHydratingProjectTitle(previewProj.title);
                         void fetchFullLessonProjectById(projId, previewProj.ownerId || user.uid)
                           .then((fullProj) => {
-                            const resolved = fullProj || previewProj;
-                            if (resolved.ownerId === user.uid) {
+                            if (!fullProj) return;
+                            if (fullProj.ownerId === user.uid) {
                               setProjects((prev) =>
-                                prev.some((p) => p.id === resolved.id)
-                                  ? prev.map((p) => (p.id === resolved.id ? resolved : p))
-                                  : [resolved, ...prev]
+                                prev.some((p) => p.id === fullProj.id)
+                                  ? prev.map((p) => (p.id === fullProj.id ? fullProj : p))
+                                  : [fullProj, ...prev]
                               );
                             }
-                            setActiveProject(resolved);
+                            if (!workspaceOpenGuardRef.current.isCurrent(openToken, projId)) return;
+                            setActiveProject(fullProj);
                           })
                           .catch(() => {
-                            setActiveProject(previewProj);
-                          })
-                          .finally(() => {
-                            setHydratingProjectId((curr) => (curr === projId ? null : curr));
+                            // Keep already-opened preview project intact
                           });
                       }}
                       onCloneLesson={(previewProj) => {
@@ -4914,9 +5072,12 @@ function SmartTeacherPlatform({
                               return (
                                 <div
                                   key={proj.id}
+                                  onMouseEnter={() => prefetchProjectForWorkspace(proj)}
                                   className={`px-4 sm:px-6 py-3.5 transition-colors flex flex-wrap items-center justify-between gap-3 sm:gap-4 ${
                                     isRowSelected
                                       ? 'bg-amber-50/70 dark:bg-amber-950/20'
+                                      : focusedHomeProjectId === proj.id
+                                      ? 'bg-[#F8F3E6]/60 dark:bg-slate-800/70 ring-1 ring-inset ring-[#C6A253]/35'
                                       : 'hover:bg-[#F7F9FC] dark:hover:bg-slate-800/50'
                                   }`}
                                 >
@@ -5045,11 +5206,16 @@ function SmartTeacherPlatform({
                                     </button>
                                     <button
                                       type="button"
-                                      onClick={() => openProject(proj, targetTab)}
-                                      className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-[var(--brand-primary)] text-white text-xs font-bold hover:bg-[var(--brand-primary-hover)] whitespace-nowrap"
+                                      onPointerDown={() => prefetchProjectForWorkspace(proj)}
+                                      onFocus={() => prefetchProjectForWorkspace(proj)}
+                                      onClick={(e) => {
+                                        e.stopPropagation();
+                                        openProject(proj, targetTab);
+                                      }}
+                                      className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-[var(--brand-primary)] text-white text-xs font-bold hover:bg-[var(--brand-primary-hover)] active:scale-[0.98] transition-all whitespace-nowrap cursor-pointer"
                                     >
                                       <LayoutGrid className="w-3.5 h-3.5 text-[var(--brand-accent)]" />
-                                      <span>{isRtl ? 'فتح الدرس' : 'Open Lesson'}</span>
+                                      <span>{isRtl ? 'فتح في مساحة العمل' : 'Open in Workspace'}</span>
                                     </button>
                                   </div>
                                 </div>
@@ -5076,9 +5242,12 @@ function SmartTeacherPlatform({
                         return (
                           <div
                             key={proj.id}
+                            onMouseEnter={() => prefetchProjectForWorkspace(proj)}
                             className={`px-4 sm:px-6 py-4 transition-colors flex flex-wrap items-center justify-between gap-3 sm:gap-4 ${
                               isRowSelected
                                 ? 'bg-amber-50/70 dark:bg-amber-950/20'
+                                : focusedHomeProjectId === proj.id
+                                ? 'bg-[#F8F3E6]/60 dark:bg-slate-800/70 ring-1 ring-inset ring-[#C6A253]/35'
                                 : 'hover:bg-[#F7F9FC] dark:hover:bg-slate-800/50'
                             }`}
                           >
@@ -5214,11 +5383,16 @@ function SmartTeacherPlatform({
                               </button>
                               <button
                                 type="button"
-                                onClick={() => openProject(proj, targetTab)}
-                                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-[var(--brand-primary)] text-white text-xs font-bold hover:bg-[var(--brand-primary-hover)] whitespace-nowrap"
+                                onPointerDown={() => prefetchProjectForWorkspace(proj)}
+                                onFocus={() => prefetchProjectForWorkspace(proj)}
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  openProject(proj, targetTab);
+                                }}
+                                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-[var(--brand-primary)] text-white text-xs font-bold hover:bg-[var(--brand-primary-hover)] active:scale-[0.98] transition-all whitespace-nowrap cursor-pointer"
                               >
                                 <LayoutGrid className="w-3.5 h-3.5 text-[var(--brand-accent)]" />
-                                <span>{isRtl ? 'فتح الدرس' : 'Open Lesson'}</span>
+                                <span>{isRtl ? 'فتح في مساحة العمل' : 'Open in Workspace'}</span>
                               </button>
                               {!isDemoSession && !proj.isDemoSample && (
                                 confirmDeleteId === proj.id ? (
@@ -5461,6 +5635,16 @@ function SmartTeacherPlatform({
             teacherName={effectiveProfile.displayName}
             schoolName={effectiveProfile.schoolName}
             schoolLogoUrl={effectiveProfile.schoolLogoDataUrl}
+            onExportSuccess={(res) => {
+              pushExportConfirmToast(
+                isRtl
+                  ? 'تم تصدير تقرير ملخصات الدروس إلى PDF بنجاح'
+                  : 'Lesson Summaries Exported to PDF',
+                isRtl
+                  ? `شمل التقرير ${res.lessonsCount} درسًا (${res.pageCount} صفحات) — حُفظ الملف باسم ${res.filename} في مجلد التنزيلات جاهزًا للطباعة أو المشاركة.`
+                  : `Included ${res.lessonsCount} ${res.lessonsCount === 1 ? 'lesson' : 'lessons'} (${res.pageCount} ${res.pageCount === 1 ? 'page' : 'pages'}) — saved as ${res.filename} in your Downloads folder, ready to print or share.`
+              );
+            }}
             onClose={() => {
               setSummariesPdfModalOpen(false);
               setSummariesPdfOverrideProjects(null);
