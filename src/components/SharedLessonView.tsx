@@ -7,6 +7,7 @@ import {
   loadAppearanceSettings,
   saveAppearanceSettings,
 } from '../services/appearanceService';
+import { AppBrandLogo } from './AppBrandLogo';
 import { ComfortableReadingToggle } from './ComfortableReadingToggle';
 import { InteractiveLessonPlayer } from './InteractiveLessonPlayer';
 import { extractLessonPlanKeyConcepts } from '../utils/flashcardDeckBuilder';
@@ -175,12 +176,15 @@ export const SharedLessonView: React.FC<{ shareToken: string; onExit: () => void
 
   return (
     <div dir={isRtl ? 'rtl' : 'ltr'} className="min-h-screen bg-[#F7F9FC] dark:bg-slate-950">
-      <header className="bg-[#0B1F3A] text-white px-6 py-4 flex flex-wrap items-center justify-between gap-4">
-        <div>
-          <p className="text-xs text-[#D8BA75] font-semibold">
-            المعلّم الذكي – SMART TEACHER AI · {isRtl ? 'عرض مشترك للقراءة فقط' : 'Shared Read-Only View'}
-          </p>
-          <h1 className="text-lg font-bold mt-0.5">{project.title}</h1>
+      <header className="bg-[#0B1F3A] text-white px-6 py-3.5 flex flex-wrap items-center justify-between gap-4 border-b border-[#C6A253]/30">
+        <div className="flex items-center gap-3.5 min-w-0">
+          <AppBrandLogo lang={isRtl ? 'ar' : 'en'} variant="sidebar" iconOnly onClick={onExit} />
+          <div className="min-w-0">
+            <p className="text-xs text-[#D8BA75] font-semibold">
+              المعلّم الذكي – SMART TEACHER AI · {isRtl ? 'عرض مشترك للقراءة فقط' : 'Shared Read-Only View'}
+            </p>
+            <h1 className="text-lg font-bold mt-0.5 truncate">{project.title}</h1>
+          </div>
         </div>
         <div className="flex flex-wrap items-center gap-2">
           <ComfortableReadingToggle

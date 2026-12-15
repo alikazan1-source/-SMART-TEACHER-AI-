@@ -462,6 +462,7 @@ export type SlidePedagogicalRole =
   | 'cover'
   | 'warmup'
   | 'objectives'
+  | 'content'
   | 'inquiry_activity'
   | 'answer_feedback'
   | 'summary'
@@ -1090,13 +1091,29 @@ export interface ProjectAssetMeta {
   createdAt?: unknown;
 }
 
-export type RequestedLessonOutput = 'plan' | 'presentation' | 'questions' | 'game';
+export type RequestedLessonOutput =
+  | 'plan'
+  | 'assistant'
+  | 'interactive'
+  | 'presentation'
+  | 'flashcards'
+  | 'mindmap'
+  | 'competition'
+  | 'game'
+  | 'reel'
+  | 'questions';
 
 export const ALL_LESSON_OUTPUTS: RequestedLessonOutput[] = [
   'plan',
+  'assistant',
+  'interactive',
   'presentation',
-  'questions',
+  'flashcards',
+  'mindmap',
+  'competition',
   'game',
+  'reel',
+  'questions',
 ];
 
 export interface NewProjectFormInput {

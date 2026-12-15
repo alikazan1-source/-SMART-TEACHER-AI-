@@ -39,6 +39,10 @@ import {
 } from '../src/utils/workspaceNavigationHelper';
 import { ALL_LESSON_OUTPUTS } from '../src/types/lesson';
 import {
+  enforcePresentationPedagogicalRules,
+  normalizeBullets6x6,
+} from '../src/services/presentationRules';
+import {
   COMPETITION_ACCREDITATION_STANDARDS,
   COMPETITION_BLOOM_ORDER,
   COMPETITION_STANDARDS_PROMPT_BLOCK,
@@ -1624,7 +1628,19 @@ describe('Real-Time Student Task Completion Progress Tracker', () => {
 });
 
 describe('Selective Lesson Deliverables & Categorized Executed Projects Hub', () => {
-  it('supports 1-click single output focus from All, multi-output combinations, and prevents empty selection', () => {
+  it('supports all 10 exact workspace deliverables, 1-click single output focus from All, and direct tab routing', () => {
+    expect(ALL_LESSON_OUTPUTS).toEqual([
+      'plan',
+      'assistant',
+      'interactive',
+      'presentation',
+      'flashcards',
+      'mindmap',
+      'competition',
+      'game',
+      'reel',
+      'questions',
+    ]);
     expect(isAllOutputsSelected(ALL_LESSON_OUTPUTS)).toBe(true);
 
     const onlyDeck = toggleRequestedOutput(ALL_LESSON_OUTPUTS, 'presentation');
@@ -1633,14 +1649,21 @@ describe('Selective Lesson Deliverables & Categorized Executed Projects Hub', ()
 
     expect(toggleRequestedOutput(onlyDeck, 'presentation')).toEqual(['presentation']);
 
-    const deckAndGame = toggleRequestedOutput(onlyDeck, 'game');
-    expect(deckAndGame).toEqual(['presentation', 'game']);
-    expect(resolveInitialTabForOutputs(deckAndGame)).toBe('hub');
+    const deckAndReel = toggleRequestedOutput(onlyDeck, 'reel');
+    expect(deckAndReel).toEqual(['presentation', 'reel']);
+    expect(resolveInitialTabForOutputs(deckAndReel)).toBe('hub');
 
-    expect(toggleRequestedOutput(deckAndGame, 'all')).toEqual(ALL_LESSON_OUTPUTS);
+    expect(toggleRequestedOutput(deckAndReel, 'all')).toEqual(ALL_LESSON_OUTPUTS);
     expect(resolveInitialTabForOutputs(['plan'])).toBe('plan');
-    expect(resolveInitialTabForOutputs(['questions'])).toBe('competition');
+    expect(resolveInitialTabForOutputs(['assistant'])).toBe('assistant');
+    expect(resolveInitialTabForOutputs(['interactive'])).toBe('interactive');
+    expect(resolveInitialTabForOutputs(['presentation'])).toBe('presentation');
+    expect(resolveInitialTabForOutputs(['flashcards'])).toBe('flashcards');
+    expect(resolveInitialTabForOutputs(['mindmap'])).toBe('mindmap');
+    expect(resolveInitialTabForOutputs(['competition'])).toBe('competition');
     expect(resolveInitialTabForOutputs(['game'])).toBe('game');
+    expect(resolveInitialTabForOutputs(['reel'])).toBe('reel');
+    expect(resolveInitialTabForOutputs(['questions'])).toBe('questions');
   });
 
   it('categorizes partial and full executed projects cleanly across headings and skips archived projects', () => {
@@ -1772,6 +1795,62 @@ describe('Instant Open in Workspace Navigation & Active State Guard', () => {
 
     guard.cancel();
     expect(guard.isCurrent(tokenB, 'lesson_B')).toBe(false);
+  });
+});
+
+describe('Advanced Comprehensive Presentation Rules', () => {
+  it('preserves full explanatory lesson sentences and advanced infographic layouts without truncating at 10 words', () => {
+    const richBullet =
+      'التوحيد الأفعالي يعني أن الله سبحانه وتعالى هو المؤثّر الحقيقي والفاعل المستقل في هذا الكون دون شريك له.';
+    const normalized = normalizeBullets6x6([richBullet]);
+    expect(normalized).toEqual([richBullet]);
+
+    const enforced = enforcePresentationPedagogicalRules(
+      [
+        {
+          id: 's1',
+          slideNumber: 1,
+          layout: 'cover',
+          slideRole: 'cover',
+          title: 'مراتب التوحيد',
+          bullets: [],
+          speakerNotes: 'مقدمة الدرس.',
+          origin: 'source',
+        },
+        {
+          id: 's2',
+          slideNumber: 2,
+          layout: 'evidence_pillars',
+          slideRole: 'content',
+          title: 'أركان وأدلة التوحيد الأفعالي',
+          bullets: [richBullet, 'الأدلة القرآنية تؤكد أن جميع الأسباب الطبيعية تعمل بإذن الله ومشيئته وتدبيره الحكيم.'],
+          speakerNotes: 'اشرح الأدلة القرآنية مع ربطها بأمثلة واقعية من حياة الطلبة.',
+          origin: 'source',
+        },
+        {
+          id: 's3',
+          slideNumber: 3,
+          layout: 'comparison_vs',
+          slideRole: 'content',
+          title: 'مقارنة بين التوحيد الذاتي والتوحيد الصفاتي',
+          bullets: ['التوحيد الذاتي يثبت أن ذات الله واحدة لا شريك لها ولا تركيب فيها مطلقًا.'],
+          speakerNotes: 'قارن بين المرتبتين باستخدام جدول واضح على السبورة.',
+          origin: 'source',
+        },
+      ],
+      { title: 'مراتب التوحيد', subject: 'التربية الدينية', grade: 'الصف العاشر', language: 'ar' }
+    );
+
+    const pillarsSlide = enforced.slides.find((s) => s.id === 's2');
+    const compareSlide = enforced.slides.find((s) => s.id === 's3');
+    expect(pillarsSlide?.layout).toBe('evidence_pillars');
+    expect(pillarsSlide?.slideRole).toBe('content');
+    expect(pillarsSlide?.bullets[0]).toBe(richBullet);
+    expect(compareSlide?.layout).toBe('comparison_vs');
+    expect(enforced.compliance.rule6x6Passed).toBe(true);
+    // Ensure content slides do NOT trigger spurious dummy answer slides
+    const s2Idx = enforced.slides.findIndex((s) => s.id === 's2');
+    expect(enforced.slides[s2Idx + 1]?.id).toBe('s3');
   });
 });
 

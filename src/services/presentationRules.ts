@@ -34,8 +34,8 @@ export interface PresentationEnforcementContext {
   language: 'ar' | 'en';
 }
 
-const MAX_BULLETS_6X6 = 5; // 3–5 short keyword bullets leaves generous whitespace on 16:9 canvas
-const MAX_WORDS_6X6 = 10; // Short keyword lines (5–8 words ideal, hard cap 10 words for Arabic prepositions)
+const MAX_BULLETS_6X6 = 6; // Up to 6 well-structured comprehensive points per slide
+const MAX_WORDS_6X6 = 28; // Allow complete, clear educational explanations, definitions, and proofs without mutilation
 
 /**
  * Detects whether the lesson targets children / primary / elementary grades
@@ -84,9 +84,9 @@ export function countWords(text: string): number {
 }
 
 /**
- * Enforces concise keyword-driven bullets & generous whitespace (One Idea Per Slide):
- * - Maximum 5 concise bullets per slide (up to 6 only if explicitly passed, trimmed cleanly)
- * - Short scannable keyword phrases (<= 10 words per bullet, preferring natural punctuation cuts)
+ * Normalizes slide bullets cleanly while preserving complete educational explanations,
+ * concept definitions, proofs, and examples (up to 6 rich bullets, up to 28 words each).
+ * Only trims runaway paragraphs beyond maxWordsHard at natural sentence boundaries.
  */
 export function normalizeBullets6x6(bullets: string[] | undefined, maxWordsHard = MAX_WORDS_6X6): string[] {
   if (!Array.isArray(bullets)) return [];
@@ -97,10 +97,20 @@ export function normalizeBullets6x6(bullets: string[] | undefined, maxWordsHard 
     .map((line) => {
       const words = line.split(/\s+/);
       if (words.length <= maxWordsHard) return line;
-      const firstClause = line.split(/[،؛.:\-–]/)[0]?.trim() || '';
-      const firstClauseWords = firstClause.split(/\s+/).filter(Boolean);
-      if (firstClauseWords.length >= 3 && firstClauseWords.length <= maxWordsHard) {
-        return firstClause;
+      const sentences = line.split(/(?<=[.؟!؛])\s+/);
+      if (sentences.length > 1) {
+        let acc = '';
+        for (const s of sentences) {
+          const candidate = acc ? `${acc} ${s}` : s;
+          if (candidate.split(/\s+/).length <= maxWordsHard) {
+            acc = candidate;
+          } else {
+            break;
+          }
+        }
+        if (acc && acc.split(/\s+/).length >= 5) {
+          return acc;
+        }
       }
       return `${words.slice(0, maxWordsHard).join(' ')}…`;
     });
@@ -272,15 +282,23 @@ function inferSlideRole(slide: PresentationSlide, index: number, total: number):
   }
   if (slide.layout === 'assessment') return 'closing_question';
   if (slide.layout === 'summary') return 'summary';
-  return 'inquiry_activity';
+  if (slide.layout === 'activity' || slide.layout === 'quiz') return 'inquiry_activity';
+  return 'content';
 }
 
 const VALID_LAYOUTS = new Set<SlideLayoutType>([
   'cover',
+  'section_divider',
   'objectives',
   'warmup',
   'content_split',
   'multi_column',
+  'comparison_vs',
+  'kpi_spotlight',
+  'bloom_ladder',
+  'pedagogical_arc',
+  'evidence_pillars',
+  'cause_effect',
   'quote_spotlight',
   'timeline_infographic',
   'cards_grid',
@@ -293,13 +311,6 @@ const VALID_LAYOUTS = new Set<SlideLayoutType>([
 ]);
 
 function sanitizeLayoutForRole(layout: string | undefined, role: SlidePedagogicalRole): SlideLayoutType {
-  if (
-    layout === 'multi_column' ||
-    layout === 'quote_spotlight' ||
-    layout === 'timeline_infographic'
-  ) {
-    return layout;
-  }
   if (role === 'cover') return 'cover';
   if (role === 'warmup') return 'warmup';
   if (role === 'objectives') return 'objectives';
@@ -309,6 +320,7 @@ function sanitizeLayoutForRole(layout: string | undefined, role: SlidePedagogica
     return layout as SlideLayoutType;
   }
   if (role === 'summary') return 'diagram_flow';
+  if (role === 'content') return 'content_split';
   return 'activity';
 }
 

@@ -448,9 +448,22 @@ const generatePackageSchema = z.object({
   }),
   analysis: z.record(z.string(), z.unknown()),
   requestedOutputs: z
-    .array(z.enum(['plan', 'presentation', 'questions', 'game']))
+    .array(
+      z.enum([
+        'plan',
+        'assistant',
+        'interactive',
+        'presentation',
+        'flashcards',
+        'mindmap',
+        'competition',
+        'game',
+        'reel',
+        'questions',
+      ])
+    )
     .min(1)
-    .max(4)
+    .max(10)
     .optional(),
 });
 

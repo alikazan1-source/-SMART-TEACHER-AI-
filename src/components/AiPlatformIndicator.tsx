@@ -27,7 +27,7 @@ import {
 
 interface AiPlatformIndicatorProps {
   lang: AppLanguage;
-  variant?: 'header' | 'sidebar';
+  variant?: 'header' | 'sidebar' | 'banner';
   onBeforeOpen?: () => void;
 }
 
@@ -671,6 +671,49 @@ export const AiPlatformIndicator: React.FC<AiPlatformIndicatorProps> = ({
           document.body
         )
       : null;
+
+  if (variant === 'banner') {
+    return (
+      <>
+        <button
+          ref={triggerRef}
+          type="button"
+          onClick={handleToggleOpen}
+          aria-expanded={open}
+          aria-haspopup="dialog"
+          title={
+            isRtl
+              ? `وكيل الذكاء الاصطناعي النشط: ${shortDisplayName} — انقر للتغيير`
+              : `Active AI Agent: ${shortDisplayName} — click to switch`
+          }
+          className="inline-flex items-center justify-between gap-2.5 px-3 py-1.5 rounded-xl bg-white/[0.07] hover:bg-white/[0.13] border border-white/12 transition-colors text-start cursor-pointer whitespace-nowrap shrink-0"
+        >
+          <span className="flex items-center gap-2 min-w-0">
+            {loading ? (
+              <Loader2 className="w-3.5 h-3.5 animate-spin text-slate-300 shrink-0" />
+            ) : effectiveAccentProvider === 'none' || !aiOnline ? (
+              <AlertTriangle className="w-3.5 h-3.5 text-red-400 shrink-0" />
+            ) : (
+              <Bot className="w-3.5 h-3.5 text-[var(--brand-accent)] shrink-0" />
+            )}
+            <span className="min-w-0">
+              <span className="block text-[10px] text-slate-300/85 leading-tight">
+                {isRtl ? 'وكيل الذكاء الاصطناعي' : 'AI Agent'}
+              </span>
+              <span className="block text-[11.5px] font-extrabold text-white truncate max-w-[130px] leading-tight mt-0.5">
+                {shortDisplayName}
+              </span>
+            </span>
+          </span>
+          <span className="inline-flex items-center gap-0.5 text-[10.5px] font-bold text-[var(--brand-accent)] ps-1.5 border-s border-white/15 shrink-0">
+            <span>{isRtl ? 'تغيير' : 'Switch'}</span>
+            <ChevronDown className={`w-3 h-3 transition-transform ${open ? 'rotate-180' : ''}`} />
+          </span>
+        </button>
+        {portalOverlay}
+      </>
+    );
+  }
 
   if (variant === 'sidebar') {
     return (

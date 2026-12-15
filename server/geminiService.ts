@@ -67,6 +67,7 @@ import type {
   ReelVoiceName,
   RequestedLessonOutput,
   SlideChartData,
+  SlideLayoutType,
   SourceAnalysis,
 } from '../src/types/lesson';
 
@@ -1380,85 +1381,97 @@ export async function generateOfficialPresentationDeck(params: {
   const ai = getAIClient();
   const { form, analysis, slideCount, generateAiVisuals = true } = params;
   const langLabel = form.language === 'en' ? 'English' : 'Arabic';
-  const targetSlides = Math.min(18, Math.max(10, slideCount));
+  const mainIdeasCount = (analysis.mainIdeas || []).length;
+  const conceptsCount = (analysis.concepts || []).length;
+  const quotesCount = (analysis.quotes || []).length;
+  const examplesCount = (analysis.examples || []).length;
+  const autoRecommendedSlides = Math.min(
+    24,
+    8 + mainIdeasCount + Math.ceil(conceptsCount / 3) + Math.ceil(quotesCount / 2) + Math.ceil(examplesCount / 3)
+  );
+  const targetSlides = Math.min(26, Math.max(14, slideCount, autoRecommendedSlides));
   const pageRefsSummary = (analysis.pageReferences || [])
-    .slice(0, 12)
+    .slice(0, 20)
     .map((p) => `${p.pageLabel}: ${p.sectionTitle}`)
     .join(' | ');
 
-  // Keep the prompt payload compact and grounded so Gemini generates the deck in ~10-20s
-  // instead of stalling on oversized raw analysis blobs.
-  const compactAnalysisForDeck = {
+  // Pass the COMPLETE extracted lesson content (all ideas, full definitions, verbatim quotes, examples,
+  // source questions, and raw text notes) so the presentation covers EVERY SINGLE DETAIL in the lesson.
+  const comprehensiveAnalysisForDeck = {
     suggestedTitle: analysis.suggestedTitle,
     suggestedSubject: analysis.suggestedSubject,
     suggestedStage: analysis.suggestedStage,
     suggestedGrade: analysis.suggestedGrade,
     isReligiousSubject: analysis.isReligiousSubject,
-    summary: (analysis.summary || '').slice(0, 1200),
-    suggestedObjectives: (analysis.suggestedObjectives || []).slice(0, 6),
-    mainIdeas: (analysis.mainIdeas || []).slice(0, 8).map((m) => ({
-      title: (m.title || '').slice(0, 120),
-      details: (m.details || '').slice(0, 260),
+    summary: (analysis.summary || '').slice(0, 4500),
+    suggestedObjectives: (analysis.suggestedObjectives || []).slice(0, 10),
+    mainIdeas: (analysis.mainIdeas || []).slice(0, 18).map((m) => ({
+      title: (m.title || '').slice(0, 200),
+      details: (m.details || '').slice(0, 900),
       pageRef: m.pageRef || '',
     })),
-    concepts: (analysis.concepts || []).slice(0, 10).map((c) => ({
-      term: (c.term || '').slice(0, 80),
-      definition: (c.definition || '').slice(0, 180),
+    concepts: (analysis.concepts || []).slice(0, 24).map((c) => ({
+      term: (c.term || '').slice(0, 140),
+      definition: (c.definition || '').slice(0, 450),
       pageRef: c.pageRef || '',
     })),
-    examples: (analysis.examples || []).slice(0, 6).map((ex) => ({
-      text: (ex.text || '').slice(0, 180),
+    examples: (analysis.examples || []).slice(0, 14).map((ex) => ({
+      text: (ex.text || '').slice(0, 450),
       pageRef: ex.pageRef || '',
     })),
-    quotes: (analysis.quotes || []).slice(0, 6).map((q) => ({
-      text: (q.text || '').slice(0, 200),
+    quotes: (analysis.quotes || []).slice(0, 14).map((q) => ({
+      text: (q.text || '').slice(0, 500),
       pageRef: q.pageRef || '',
     })),
-    sourceQuestions: (analysis.sourceQuestions || []).slice(0, 6).map((q) => ({
-      question: (q.question || '').slice(0, 180),
+    sourceQuestions: (analysis.sourceQuestions || []).slice(0, 12).map((q) => ({
+      question: (q.question || '').slice(0, 400),
       pageRef: q.pageRef || '',
     })),
+    pageReferences: (analysis.pageReferences || []).slice(0, 20),
+    ...(form.rawTextNotes?.trim()
+      ? { rawLessonTextExcerpt: form.rawTextNotes.trim().slice(0, 4500) }
+      : {}),
   };
 
   const resolvedGrade = form.grade || analysis.suggestedGrade || '';
   const resolvedStage = form.stage || analysis.suggestedStage || '';
   const isKidsAudience = isYoungLearnersLesson(resolvedGrade, resolvedStage);
   const audienceDesignNote = isKidsAudience
-    ? 'الدرس موجّه للأطفال/المرحلة الابتدائية: اعتمد لغة مبسّطة ومحببة، نقاطًا قصيرة جدًا (3–4 نقاط)، وألوانًا ورسومًا أكثر حيوية وبهجة في التوجيه البصري وimagePrompt.'
-    : 'اعتمد تباينًا لونيًا واضحًا وثابتًا، وخطوطًا مقروءة، ومساحة بيضاء مريحة للعين دون ازدحام نصي.';
+    ? 'الدرس موجّه للأطفال/المرحلة الابتدائية: غطِّ كل أفكار الدرس وقصصه وأدلته بشمولية تامة وبلغة سلسة محببة، مع ألوان ورسوم حيوية ومبهجة في التوجيه البصري وimagePrompt.'
+    : 'الدرس يتطلب مستوىً متقدمًا ووافيًا: قدّم شرحًا علميًا محكمًا وشاملًا لكل محور وتعريف ودليل ومثال ومقارنة في الدرس، مع تباين بصري راقٍ وتنظيم إنفوغرافيك وجداول متقدمة.';
 
-  const deckPrompt = `## بيانات الدرس والمصادر المعتمدة حصريًا لهذا العرض (${langLabel}):
+  const deckPrompt = `## بيانات الدرس والمصادر المعتمدة حصريًا لهذا العرض المتقدم (${langLabel}):
 - عنوان الدرس (حسب المصدر): ${form.title || analysis.suggestedTitle}
 - المادة: ${form.subject || analysis.suggestedSubject || 'التربية الدينية'}
 - الصف المستهدف (حسب المصدر): ${resolvedGrade} (${resolvedStage})
 - الفصل الدراسي: ${form.semester || ''}
 - الصفحات المرجعية في الكتاب/المصدر: ${pageRefsSummary || 'وفق أرقام الصفحات في التحليل المرفق'}
-- عدد الشرائح المستهدف: ${targetSlides} شريحة (بالالتزام بقاعدة الشريحة المزدوجة في صلب الدرس وفي التقويم الختامي).
+- عدد الشرائح المستهدف: ${targetSlides} شريحة (وزّع محتوى الدرس الكامل بسخاء ومنهجية دون حذف أي فكرة أو مفهوم أو دليل أو مثال).
 - توجيه الفئة العمرية والتصميم: ${audienceDesignNote}
 
-## التحليل الموثّق الحصري لمحتوى المصادر المرفقة (يُمنع إضافة أي معلومة خارجية غير مستندة إليه):
-${JSON.stringify(compactAnalysisForDeck)}
+## كامل محتوى الدرس الموثّق المستخرج من المصادر المرفقة (يجب تغطيته بنسبة 100% دون اختزال سطحي):
+${JSON.stringify(comprehensiveAnalysisForDeck)}
 
-## المعايير الإلزامية لتوليد العرض التقديمي:
-1. **التخطيط التربوي قبل التصميم (\`pedagogicalPlan\`)**:
-   - حدّد استراتيجية تدريس واضحة للعرض (مثل: المناقشة الموجهة، التعلم التعاوني، حل المشكلات، فكّر-زاوج-شارك) واربط الشرائح التفاعلية بها عبر حقل \`teachingStrategy\`.
-   - صُغ الأهداف التعليمية بدقة (ماذا سيفهم الطالب أو يستطيع تطبيقه بنهاية الحصة).
-   - ابنِ تسلسل الحصة بوضوح: تمهيد جاذب ← أهداف دقيقة ← شرح مبسّط ونشاط تفاعلي وأسئلة تفكير ← تقويم وختام ومراجعة مركزة وتكليف بسيط.
-2. **هيكلة الشرائح وتصميمها**:
-   - **فكرة واحدة لكل شريحة**: تجنّب تكديس المعلومات، وحدّد الفكرة المركزية لكل شريحة في \`keyIdea\`.
-   - **نصوص قصيرة وكلمات مفتاحية ومساحة بيضاء مريحة**: 3 إلى 5 نقاط مختصرة فقط (5–8 كلمات للنقطة). اجعل \`speakerNotes\` جملة عملية واحدة موجزة.
-    - **توظيف الوسائط وتخطيطات الإنفوغرافيك التربوية المتقدمة**: نوّع بذكاء بين \`content_split\`, \`pedagogical_arc\` (مسار التسلسل التربوي المتدرج للحصة), \`evidence_pillars\` (أعمدة الأركان والشواهد والأدلة الشرعية), \`cause_effect\` (مخطط السبب والأثر السلوكي والتربوي بصيغة "السبب ← الأثر"), \`diagram_flow\` (مخطط خطوات متسلسلة), \`comparison_vs\` (مقارنة بصرية ثنائية), \`kpi_spotlight\` (بطاقات أرقام ومحاور بارزة), \`bloom_ladder\` (سلّم بلوم المعرفي), \`quote_spotlight\` (شاهد قرآني أو حديثي بارز), \`tableData\` (جدول مقارنة), و\`chartData\` (رسم بياني في شريحة الخلاصة). اجعل \`imagePrompt\` وصفًا واقعيًا فوتوغرافيًا إنجليزيًا خاليًا من النصوص وملائمًا للبيئة التربوية الشيعية الإثني عشرية (عمارة إسلامية، مصحف مفتوح، مكتبة، طلاب في صف، طبيعة وتأمل؛ ويُمنع منعًا باتًا تجسيم الأنبياء والأئمة عليهم السلام والسيدة الزهراء عليها السلام).
-    - **الضابط العقدي الشيعي الإثني عشري**: عند ذكر النبي محمد يجب كتابة عبارة «صلى الله عليه وآله وسلم» كاملة دائمًا دون أي اختصار أو صيغة أخرى.
-3. **التفاعل والتقويم والانضباط البصري**:
-    - **أسئلة تفكير وأنشطة قصيرة أثناء الشرح**: ضمّن شرائح أسئلة سريعة أو اختيارات (\`quickCheckOptions\`) أو نقاشات تعاونية، وطبّق **قاعدة الشريحة المزدوجة** (كل \`inquiry_activity\` أو \`closing_question\` تُتبع مباشرة بشريحة \`answer_feedback\` أو \`closing_answer\` مع \`formativeQuestion\`).
-    - **خاتمة ومراجعة مركزة وتكليف بسيط**: اختم بـ \`summary\` (مع \`chartData\`) ← \`closing_question\` (متضمنًا \`homeworkTask\` لتكليف بسيط يثبّت المعلومة) ← \`closing_answer\`.
-    - **تجنب الحركات الزائدة**: اضبط \`pedagogicalPlan.transitionPolicy\` على \`"subtle_fade"\` أو \`"clean_sequence"\` فقط لتوضيح التسلسل دون تشتيت.`;
+## المعايير الإلزامية لتوليد العرض التقديمي المتقدم والشامل:
+1. **الشمولية العلمية الكاملة (أهم معيار — ممنوع الاكتفاء بعناوين أو نقاط سطحية!)**:
+   - يجب أن يغطي العرض **كل ما ورد في الدرس**: كل فكرة رئيسة وفرعية في \`mainIdeas\` مع شرحها الكامل، وكل مصطلح وتعريفه الدقيق في \`concepts\`، وكل آية قرآنية أو حديث شريف في \`quotes\` بنصّه الكامل داخل \`sacredCitation\` مع شرح دلالته، وكل مثال أو قصة أو تطبيق في \`examples\`، وأسئلة الكتاب في \`sourceQuestions\`.
+   - في شرائح الشرح التفصيلي (\`slideRole: "content"\`): اكتب 4 إلى 6 نقاط علمية كاملة ووافية (كل نقطة جملة تعليمية تامة وواضحة بين 10 و24 كلمة تشرح المعلومة أو التعليل أو الدليل أو المثال بوضوح)، مع \`callout\` يبرز القاعدة أو الخلاصة التربوية، و\`speakerNotes\` مفصّل (2–4 جمل عملية ترشد المعلم في الشرح والربط والنقاش).
+   - إذا كان المحور غنيًا بالتفاصيل أو الأنواع أو الأحكام، افرده على شريحتين متتاليتين بدل اختصاره!
+2. **التصميم البصري المتقدم والإنفوغرافيك والجداول**:
+   - نوّع التخطيطات بذكاء عبر شرائح الشرح باستخدام: \`content_split\`, \`evidence_pillars\` (أعمدة الأركان والأدلة الشرعية), \`comparison_vs\` (مقارنة بصرية بين مفهومين أو صنفين), \`cause_effect\` (مخطط السبب والآلية والأثر بصيغة "السبب ← الأثر"), \`pedagogical_arc\` (مسار التسلسل التربوي للحصة), \`diagram_flow\` (مخطط خطوات أو مراحل متسلسلة), \`multi_column\` (أعمدة تصنيف وتفصيل), \`cards_grid\` (بطاقات المفاهيم والتعريفات الكاملة), \`quote_spotlight\` (إبراز الشاهد القرآني أو الحديثي مع تحليله), \`timeline_infographic\` (تسلسل زمني أو قصصي), \`kpi_spotlight\` (محاور بارزة), \`bloom_ladder\` (تدرج مستويات التفكير).
+   - أضف \`tableData\` (جدول مقارنة أو تصنيف منظم) في شريحة أو شريحتين عند وجود أنواع أو شروط أو مقارنات في الدرس، و\`chartData\` في شريحة الخلاصة أو التحليل.
+   - أضف \`visualDirection\` كاملة في 100% من الشرائح مع \`imagePrompt\` فوتوغرافي إنجليزي واقعي خالٍ من النصوص وملائم للبيئة التربوية الشيعية الإثني عشرية (ويُمنع منعًا باتًا تجسيم الأنبياء والأئمة عليهم السلام والسيدة الزهراء عليها السلام).
+   - **الضابط العقدي الشيعي الإثني عشري**: عند ذكر النبي محمد يجب كتابة عبارة «صلى الله عليه وآله وسلم» كاملة دائمًا دون أي اختصار أو صيغة أخرى.
+3. **التوازن الذكي بين الشرح الشامل والتفاعل (قاعدة الشريحة المزدوجة للأنشطة)**:
+   - ابدأ بالترتيب المعتمد: \`cover\` ← \`warmup\` ← \`objectives\`.
+   - في صلب الدرس: خصّص غالبية الشرائح لشرائح الشرح المعمّق الشامل (\`slideRole: "content"\`) التي تغطي كل فقرات الدرس وتفاصيله وأدلته وأمثلته، وتخلّلها بـ 2 إلى 3 محطات تفاعل/أسئلة تفكير (\`slideRole: "inquiry_activity"\` مع \`quickCheckOptions\`) تتبع كل منها مباشرة شريحة إجابة نموذجية وتعليل (\`slideRole: "answer_feedback"\` مع \`formativeQuestion\`).
+   - اختم بـ \`summary\` (خريطة مفاهيم شاملة مع \`chartData\`) ← \`closing_question\` (أسئلة تقويمية شاملة من الكتاب + \`homeworkTask\`) ← \`closing_answer\`.`;
 
-  const compactDeckJsonContract = `Return ONLY a valid JSON object matching this exact structure (no markdown fences):
+  const comprehensiveDeckJsonContract = `Return ONLY a valid JSON object matching this exact structure (no markdown fences):
 {
   "pedagogicalPlan": {
-    "teachingStrategy": "استراتيجية التدريس الأساسية للعرض (مثل: المناقشة الموجهة والتعلم التعاوني)",
-    "lessonSequence": ["تمهيد جاذب", "أهداف دقيقة", "شرح مبسط ونشاط تفاعلي", "مراجعة مركزة وتكليف بسيط"],
+    "teachingStrategy": "استراتيجية التدريس الأساسية للعرض (مثل: الشرح الاستقصائي والمناقشة الموجهة والتعلم التعاوني)",
+    "lessonSequence": ["تمهيد حافز", "أهداف تعليمية شاملة", "شرح تفصيلي متكامل لجميع محاور الدرس وأدلته وأمثلته", "محطات تفاعل وتقويم بنائي", "خلاصة شاملة وتقويم ختامي وتكليف"],
     "audienceMode": "${isKidsAudience ? 'kids_lively' : 'general_balanced'}",
     "transitionPolicy": "subtle_fade"
   },
@@ -1466,45 +1479,50 @@ ${JSON.stringify(compactAnalysisForDeck)}
     {
       "id": "slide-1",
       "slideNumber": 1,
-      "layout": "cover|warmup|objectives|content_split|pedagogical_arc|evidence_pillars|cause_effect|diagram_flow|comparison_vs|kpi_spotlight|bloom_ladder|quote_spotlight|cards_grid|activity|quiz|answer_feedback|summary|assessment",
-      "slideRole": "cover|warmup|objectives|inquiry_activity|answer_feedback|summary|closing_question|closing_answer",
-      "title": "عنوان الشريحة",
-      "subtitle": "عنوان فرعي موجز",
-      "keyIdea": "الفكرة الواحدة المركزية لهذه الشريحة",
-      "teachingStrategy": "المناقشة / التعلم التعاوني / حل المشكلات (إن كانت شريحة تفاعلية)",
-      "sacredCitation": "شاهد من المصدر فقط إن وجد وإلا اتركه فارغًا",
-      "bullets": ["كلمة مفتاحية أو نقطة قصيرة 1 (5-8 كلمات)", "نقطة قصيرة 2"],
-      "quickCheckOptions": ["اختيار أ (اختياري لشرائح أسئلة التفكير السريعة)", "اختيار ب", "اختيار ج"],
-      "callout": "تنبيه أو قيمة تربوية",
-      "formativeQuestion": "سؤال تقويم بنائي قصير في شرائح answer_feedback",
-      "homeworkTask": "تكليف منزلي أو تطبيقي بسيط في شريحة الخاتمة فقط",
-      "speakerNotes": "ملاحظة عملية موجزة للمعلم (جملة واحدة).",
+      "layout": "cover|warmup|objectives|content_split|multi_column|cards_grid|pedagogical_arc|evidence_pillars|cause_effect|diagram_flow|comparison_vs|kpi_spotlight|bloom_ladder|quote_spotlight|timeline_infographic|activity|quiz|answer_feedback|summary|assessment",
+      "slideRole": "cover|warmup|objectives|content|inquiry_activity|answer_feedback|summary|closing_question|closing_answer",
+      "title": "عنوان دقيق ومعبّر للشريحة",
+      "subtitle": "عنوان فرعي يوضح المحور أو الصفحة المرجعية",
+      "keyIdea": "الفكرة المركزية الدقيقة لهذه الشريحة",
+      "teachingStrategy": "استراتيجية التدريس المناسبة للشريحة",
+      "sacredCitation": "النص الكامل الدقيق للآية القرآنية أو الحديث الشريف من المصدر إن وجد وإلا اتركه فارغًا",
+      "bullets": [
+        "نقطة شارحة وافية وواضحة تشرح المفهوم أو الدليل أو المثال بجملة تعليمية تامة (10–24 كلمة)",
+        "نقطة شارحة ثانية تغطي جانبًا آخر من تفاصيل الدرس بدقة وعمق"
+      ],
+      "tableData": {
+        "headers": ["العمود 1 (اختياري لشرائح المقارنات والتصنيفات)", "العمود 2", "العمود 3"],
+        "rows": [["قيمة 1", "قيمة 2", "قيمة 3"]]
+      },
+      "quickCheckOptions": ["اختيار أ (لشرائح inquiry_activity وquiz فقط)", "اختيار ب", "اختيار ج"],
+      "callout": "قاعدة ذهبية أو استنتاج محوري أو تطبيق حياتي من الدرس",
+      "formativeQuestion": "سؤال تقويم بنائي في شرائح answer_feedback",
+      "homeworkTask": "تكليف تطبيقي في شريحة closing_question فقط",
+      "speakerNotes": "دليل شرح متكامل للمعلم (2 إلى 4 جمل توضح تفاصيل الشرح، والربط بالسابق، ونقاط النقاش مع الطلبة).",
       "visualDirection": {
-        "layoutSuggestion": "تخطيط الشريحة",
-        "mediaDescription": "وصف موجز للصورة الواقعية أو الإنفوغرافيك",
-        "imagePrompt": "${isKidsAudience ? 'Realistic bright school classroom or Islamic garden scene suitable for children, warm natural sunlight, no text or letters, no portraits of prophets or imams' : 'Realistic documentary photography of Islamic architecture, open Quran on wooden stand, or students studying in library, natural lighting, no text or letters, no portraits of holy figures'}",
+        "layoutSuggestion": "وصف التخطيط البصري المتقدم للشريحة",
+        "mediaDescription": "وصف دقيق للوسائط أو الإنفوغرافيك الداعم للفهم",
+        "imagePrompt": "${isKidsAudience ? 'Realistic bright school classroom or Islamic garden scene suitable for children, warm natural sunlight, no text or letters, no portraits of prophets or imams' : 'Realistic editorial photography of Islamic architecture, open Quran on wooden stand, calligraphy heritage library, or students studying together, natural cinematic lighting, no text or letters, no portraits of holy figures'}",
         "colorCoding": "ترميز لوني متباين وثابت"
       },
-      "illustrationCaption": "تسمية قصيرة للصورة",
+      "illustrationCaption": "تسمية توضيحية للصورة",
       "pageRef": "ص 1",
       "origin": "source"
     }
   ]
 }
-Include chartData ({ "type": "bar", "title": "...", "labels": [...], "values": [...] }) on 1 summary/comparison slide and use at least 2 distinct pedagogical infographic layouts (evidence_pillars, pedagogical_arc, cause_effect, diagram_flow, comparison_vs, or bloom_ladder) across body slides.`;
+Include chartData ({ "type": "bar", "title": "...", "labels": [...], "values": [...] }) on the summary or analytical slide, include tableData on at least 1–2 comparison/classification slides when the lesson has classifications or concepts, and use at least 4 distinct advanced infographic layouts (evidence_pillars, comparison_vs, cause_effect, pedagogical_arc, diagram_flow, cards_grid, quote_spotlight, multi_column, timeline_infographic, bloom_ladder) across body slides. Omit tableData/quickCheckOptions on slides that do not need them.`;
 
-  // Use concise JSON contract + MINIMAL thinking + bounded output tokens on both primary and fallback
-  // to avoid slow nested-schema constrained decoding stalls (>60s).
   const runPrimaryDeck = (model: string) =>
     ai.models
       .generateContent({
         model,
-        contents: `${deckPrompt}\n\n${compactDeckJsonContract}`,
+        contents: `${deckPrompt}\n\n${comprehensiveDeckJsonContract}`,
         config: {
           systemInstruction: OFFICIAL_PPTX_PROMPT,
           ...thinkingConfigFor(model, 'low'),
           responseMimeType: 'application/json',
-          maxOutputTokens: 6144,
+          maxOutputTokens: 12288,
         },
       })
       .then((res) => {
@@ -1519,13 +1537,13 @@ Include chartData ({ "type": "bar", "title": "...", "labels": [...], "values": [
     ai.models
       .generateContent({
         model: fallbackModel,
-        contents: `${deckPrompt}\n\n${compactDeckJsonContract}`,
+        contents: `${deckPrompt}\n\n${comprehensiveDeckJsonContract}`,
         config: {
           systemInstruction:
-            'You are an expert educational PowerPoint designer. Follow Double-Slide Rule (inquiry_activity immediately followed by answer_feedback), 6x6 rule, and source fidelity. Output strictly valid JSON matching the requested schema.',
+            'You are an advanced educational PowerPoint architect. Build a comprehensive, richly detailed presentation covering 100% of the lesson content (all main ideas, full concept definitions, verbatim verses/hadiths, examples, classifications, and textbook questions) with rich complete sentences (10-24 words per bullet), diverse infographic layouts, tables, and rich teacher speaker notes. Follow Double-Slide Rule for inquiry_activity/closing_question slides. Output strictly valid JSON.',
           ...thinkingConfigFor(fallbackModel, 'minimal'),
           responseMimeType: 'application/json',
-          maxOutputTokens: 5600,
+          maxOutputTokens: 10240,
         },
       })
       .then((res) => {
@@ -1541,11 +1559,22 @@ Include chartData ({ "type": "bar", "title": "...", "labels": [...], "values": [
     const title = form.title || analysis.suggestedTitle || (isEn ? 'Lesson Presentation' : 'عرض الدرس التعليمي');
     const subject = form.subject || analysis.suggestedSubject || (isEn ? 'General' : 'التربية الدينية');
     const grade = form.grade || analysis.suggestedGrade || '';
-    const objectives = (analysis.suggestedObjectives || []).slice(0, 4);
-    const ideas = (analysis.mainIdeas || []).slice(0, 3);
-    const concepts = (analysis.concepts || []).slice(0, 4);
-    const firstQuote = analysis.quotes?.[0]?.text || '';
-    const firstQuestion = analysis.sourceQuestions?.[0]?.question || '';
+    const objectives = (analysis.suggestedObjectives || []).slice(0, 6);
+    const ideas = analysis.mainIdeas || [];
+    const concepts = analysis.concepts || [];
+    const examples = analysis.examples || [];
+    const quotes = analysis.quotes || [];
+    const sourceQuestions = analysis.sourceQuestions || [];
+
+    const splitIntoReadablePoints = (text: string): string[] => {
+      const cleaned = (text || '').replace(/\s+/g, ' ').trim();
+      if (!cleaned) return [];
+      const parts = cleaned
+        .split(/(?<=[.؟!؛\n])\s+/)
+        .map((s) => s.trim())
+        .filter((s) => s.length >= 6);
+      return parts.length > 0 ? parts.slice(0, 5) : [cleaned];
+    };
 
     const slides: PresentationSlide[] = [
       {
@@ -1555,8 +1584,10 @@ Include chartData ({ "type": "bar", "title": "...", "labels": [...], "values": [
         slideRole: 'cover',
         title,
         subtitle: [subject, grade].filter(Boolean).join(' · '),
-        bullets: [analysis.summary?.slice(0, 90) || title],
-        speakerNotes: isEn ? 'Introduce the lesson title and learning focus.' : 'قدّم عنوان الدرس ومحوره الرئيسي للطلبة.',
+        bullets: [analysis.summary?.slice(0, 140) || title],
+        speakerNotes: isEn
+          ? `Welcome students and introduce "${title}", highlighting its main themes and learning journey.`
+          : `رحّب بالطلبة وقدّم عنوان الدرس «${title}» موضحًا أهميته ومحاوره الرئيسة التي سيتناولها العرض.`,
         origin: 'source',
       },
       {
@@ -1564,13 +1595,20 @@ Include chartData ({ "type": "bar", "title": "...", "labels": [...], "values": [
         slideNumber: 2,
         layout: 'warmup',
         slideRole: 'warmup',
-        title: isEn ? 'Warm-Up & Opening Hook' : 'التهيئة الحافزة والمدخل',
-        sacredCitation: firstQuote,
+        title: isEn ? 'Warm-Up & Opening Hook' : 'التهيئة الحافزة والمدخل التمهيدي',
+        sacredCitation: quotes[0]?.text || '',
         bullets: [
-          isEn ? 'Connect the topic to students’ daily experience.' : 'ربط موضوع الدرس بخبرات الطلبة اليومية.',
-          isEn ? 'Discuss the opening prompt in pairs for 2 minutes.' : 'مناقشة سريعة ثنائية لمدة دقيقتين لفتح الفضول المعرفي.',
-        ],
-        speakerNotes: isEn ? 'Engage students with a brief opening discussion.' : 'ابدأ بنقاش صفّي قصير يمهد لأهداف الدرس.',
+          ...(analysis.summary ? splitIntoReadablePoints(analysis.summary).slice(0, 2) : []),
+          isEn
+            ? 'Discuss in pairs how today’s topic connects to real-life decisions and daily behavior.'
+            : 'تأمّل مع زميلك كيف يرتبط موضوع هذا الدرس بمواقف حياتنا اليومية وسلوكنا العملي.',
+        ].slice(0, 4),
+        callout: isEn
+          ? 'Open the lesson with curiosity and connect prior knowledge to the source text.'
+          : 'مناقشة تمهيدية سريعة لربط خبرات الطلبة السابقة بمحتوى الدرس.',
+        speakerNotes: isEn
+          ? 'Lead a 3-minute discussion around the opening quote and prompt before introducing the lesson objectives.'
+          : 'أدر حوارًا تمهيديًا لمدة ثلاث دقائق حول الشاهد الافتتاحي والسؤال المثير للتفكير قبل عرض أهداف الدرس.',
         origin: 'source',
       },
       {
@@ -1578,108 +1616,257 @@ Include chartData ({ "type": "bar", "title": "...", "labels": [...], "values": [
         slideNumber: 3,
         layout: 'objectives',
         slideRole: 'objectives',
-        title: isEn ? 'Lesson Learning Objectives' : 'أهداف الدرس التعليمية',
+        title: isEn ? 'Comprehensive Learning Objectives' : 'الأهداف التعليمية الشاملة للدرس',
+        subtitle: isEn
+          ? 'By the end of this lesson, students will be able to:'
+          : 'أن يكون الطالب قادرًا في نهاية الحصة على أن:',
         bullets:
           objectives.length > 0
             ? objectives
             : [
-                isEn ? `Explain the main concepts of ${title}.` : `توضيح المفاهيم الأساسية في درس ${title}.`,
-                isEn ? 'Apply lesson ideas to practical examples.' : 'تطبيق أفكار الدرس على أمثلة واقعية.',
+                isEn ? `Explain all core concepts and proofs presented in ${title}.` : `يشرح جميع المفاهيم والمحاور الرئيسة الواردة في درس ${title} بدقة.`,
+                isEn ? 'Analyze textual evidence and examples from the lesson source.' : 'يحلّل الأدلة والنصوص والأمثلة الواردة في الكتاب المدرسي ويستنتج دلالاتها.',
+                isEn ? 'Apply the lesson principles and values to practical daily situations.' : 'يوظّف مبادئ الدرس وقيمه التربوية في مواقف حياتية تطبيقية.',
               ],
-        speakerNotes: isEn ? 'Share clear learning targets with students.' : 'اعرض أهداف الحصة بوضوح أمام الطلبة.',
+        speakerNotes: isEn
+          ? 'Walk through each objective clearly so students understand the full roadmap of the lesson.'
+          : 'استعرض أهداف الدرس بوضوح أمام الطلبة ليعرفوا المسار الكامل لما سيتعلمونه خلال الحصة.',
         origin: 'source',
       },
     ];
 
-    const bodyTopics =
-      ideas.length > 0
-        ? ideas.map((m) => ({ title: m.title, detail: m.details, pageRef: m.pageRef }))
-        : concepts.slice(0, 2).map((c) => ({ title: c.term, detail: c.definition, pageRef: c.pageRef }));
+    // 1. Dedicated comprehensive content slides for EVERY main idea in the lesson
+    const contentLayouts: SlideLayoutType[] = [
+      'content_split',
+      'evidence_pillars',
+      'pedagogical_arc',
+      'multi_column',
+      'cause_effect',
+      'diagram_flow',
+    ];
+    ideas.forEach((idea, idx) => {
+      const detailBullets = splitIntoReadablePoints(idea.details);
+      const matchingExample = examples[idx];
+      const matchingQuote = quotes[idx + 1];
+      const combinedBullets = [
+        ...detailBullets,
+        ...(matchingExample ? [isEn ? `Example: ${matchingExample.text}` : `مثال من الدرس: ${matchingExample.text}`] : []),
+      ].slice(0, 6);
 
-    const effectiveTopics =
-      bodyTopics.length > 0
-        ? bodyTopics
-        : [{ title, detail: analysis.summary || title, pageRef: '' }];
-
-    effectiveTopics.forEach((topic, idx) => {
       slides.push({
-        id: `slide-act-${idx + 1}`,
+        id: `slide-idea-${idx + 1}`,
         slideNumber: slides.length + 1,
-        layout: 'activity',
-        slideRole: 'inquiry_activity',
-        title: isEn ? `Activity ${idx + 1}: ${topic.title}` : `نشاط استكشافي ${idx + 1}: ${topic.title}`,
-        bullets: [
-          isEn ? `Investigate the key idea behind "${topic.title}".` : `استكشف الفكرة المحورية في «${topic.title}».`,
-          isEn ? 'Work in small groups to extract 2 main takeaways.' : 'تعاون في مجموعات صغيرة لاستخلاص نقطتين رئيسيتين.',
-        ],
-        speakerNotes: isEn ? 'Facilitate group discovery before revealing answers.' : 'أدر نقاش المجموعات قبل عرض الإجابة النموذجية.',
-        pageRef: topic.pageRef,
-        origin: 'source',
-      });
-      slides.push({
-        id: `slide-ans-${idx + 1}`,
-        slideNumber: slides.length + 1,
-        layout: 'answer_feedback',
-        slideRole: 'answer_feedback',
-        title: isEn ? `Key Explanation: ${topic.title}` : `الإجابة النموذجية: ${topic.title}`,
-        bullets: [
-          topic.detail.slice(0, 110) || topic.title,
-          concepts[idx]
-            ? `${concepts[idx].term}: ${concepts[idx].definition.slice(0, 80)}`
-            : isEn
-            ? 'Verify alignment directly with the lesson source.'
-            : 'التحقق من مطابقة الفكرة مع نص المصدر الدراسي.',
-        ],
-        formativeQuestion: isEn
-          ? `Give one brief example illustrating ${topic.title}.`
-          : `اذكر مثالًا موجزًا يوضّح «${topic.title}».`,
-        speakerNotes: isEn ? 'Confirm student responses and clarify misconceptions.' : 'عزّز إجابات الطلبة وثبّت المفهوم الصحيح.',
-        pageRef: topic.pageRef,
+        layout: contentLayouts[idx % contentLayouts.length],
+        slideRole: 'content',
+        title: idea.title,
+        subtitle: idea.pageRef
+          ? isEn
+            ? `Core Lesson Theme · ${idea.pageRef}`
+            : `محور أساسي من الدرس · ${idea.pageRef}`
+          : isEn
+          ? `Core Lesson Theme ${idx + 1}`
+          : `المحور ${idx + 1} من محتوى الدرس`,
+        keyIdea: idea.title,
+        sacredCitation: matchingQuote?.text || undefined,
+        bullets: combinedBullets.length > 0 ? combinedBullets : [idea.details || idea.title],
+        callout: isEn
+          ? `Key Takeaway: Master every detail of "${idea.title}" and connect it to the lesson evidence.`
+          : `خلاصة المحور: استيعاب أبعاد «${idea.title}» وربطها بالأدلة والأمثلة الواردة في الدرس.`,
+        speakerNotes: isEn
+          ? `Explain "${idea.title}" thoroughly using the textbook details${matchingExample ? ' and walk through the lesson example' : ''}. Pause to check student understanding.`
+          : `اشرح محور «${idea.title}» بالتفصيل استنادًا إلى نص الكتاب المدرسي${matchingExample ? ' مع توضيح المثال التطبيقي المرفق' : ''}، وتأكد من استيعاب الطلبة قبل الانتقال للمحور التالي.`,
+        pageRef: idea.pageRef,
         origin: 'source',
       });
     });
 
+    // 2. Dedicated comprehensive slides for ALL lesson concepts & full definitions (grouped in batches of 4)
+    if (concepts.length > 0) {
+      for (let i = 0; i < concepts.length; i += 4) {
+        const batch = concepts.slice(i, i + 4);
+        const batchNum = Math.floor(i / 4) + 1;
+        const totalBatches = Math.ceil(concepts.length / 4);
+        slides.push({
+          id: `slide-concepts-${batchNum}`,
+          slideNumber: slides.length + 1,
+          layout: batchNum % 2 === 1 ? 'cards_grid' : 'multi_column',
+          slideRole: 'content',
+          title:
+            totalBatches > 1
+              ? isEn
+                ? `Key Concepts & Definitions (${batchNum}/${totalBatches})`
+                : `المفاهيم والمصطلحات الدقيقة في الدرس (${batchNum}/${totalBatches})`
+              : isEn
+              ? 'Key Concepts & Full Definitions'
+              : 'المفاهيم والمصطلحات الدقيقة في الدرس',
+          subtitle: isEn ? 'Exact definitions grounded in the lesson text' : 'تعريفات كاملة وموثّقة من نص الكتاب المدرسي',
+          bullets: batch.map((c) => `${c.term}: ${c.definition}`),
+          tableData: {
+            headers: isEn ? ['Concept / Term', 'Full Definition'] : ['المفهوم / المصطلح', 'التعريف الكامل والدقيق'],
+            rows: batch.map((c) => [c.term, c.definition]),
+          },
+          callout: isEn
+            ? 'Accurate terminology forms the foundation for deeper analysis and exam readiness.'
+            : 'إتقان التعريفات الدقيقة للمصطلحات يمثّل الأساس لفهم بقية محاور الدرس وحل أسئلة الاختبار.',
+          speakerNotes: isEn
+            ? 'Clarify each term with its exact definition and ask students to paraphrase one concept in their own words.'
+            : 'وضّح كل مصطلح بتعريفه الدقيق كما ورد في الدرس، واطلب من الطلبة التعبير عن أحد المفاهيم بأسلوبهم مع ضرب مثال.',
+          pageRef: batch[0]?.pageRef,
+          origin: 'source',
+        });
+      }
+    }
+
+    // 3. Dedicated quote spotlight slide if there are Quranic verses / Hadiths / primary quotes
+    if (quotes.length > 0) {
+      slides.push({
+        id: 'slide-quotes-evidence',
+        slideNumber: slides.length + 1,
+        layout: 'quote_spotlight',
+        slideRole: 'content',
+        title: isEn ? 'Textual Evidence & Primary Citations' : 'الشواهد والنصوص الموثّقة في الدرس',
+        subtitle: isEn ? 'Direct citations and their core significance' : 'الآيات والأحاديث والنصوص الواردة ودلالاتها التربوية',
+        sacredCitation: quotes[0].text,
+        bullets: quotes.slice(0, 5).map((q, idx) =>
+          isEn ? `Citation ${idx + 1}: ${q.text}` : `الشاهد ${idx + 1}: ${q.text}`
+        ),
+        callout: isEn
+          ? 'Analyze how each textual citation directly proves and enriches the core principles of the lesson.'
+          : 'تأمّل دلالة كل شاهد وكيف يثبت الفكرة العلمية والقيمة الأخلاقية في الدرس.',
+        speakerNotes: isEn
+          ? 'Read the primary citations aloud with students and unpack the key phrases and lesson implications.'
+          : 'اقرأ النصوص والشواهد قراءةً سليمة مع الطلبة واستخرج معهم موضع الدلالة والارتباط بأهداف الدرس.',
+        pageRef: quotes[0]?.pageRef,
+        origin: 'source',
+      });
+    }
+
+    // 4. Dedicated examples & applications slide if remaining examples exist
+    if (examples.length > 0) {
+      slides.push({
+        id: 'slide-examples',
+        slideNumber: slides.length + 1,
+        layout: 'cause_effect',
+        slideRole: 'content',
+        title: isEn ? 'Practical Examples & Real-Life Applications' : 'الأمثلة التطبيقية والمواقف الواردة في الدرس',
+        subtitle: isEn ? 'Bridging lesson concepts with lived experience' : 'ربط المفاهيم النظرية بالأمثلة والواقع العملي',
+        bullets: examples.slice(0, 6).map((ex) => ex.text),
+        callout: isEn
+          ? 'Real-world examples turn abstract ideas into lasting habits and clear understanding.'
+          : 'الأمثلة التطبيقية تحوّل المعرفة النظرية إلى فهم راسخ وسلوك عملي ملموس.',
+        speakerNotes: isEn
+          ? 'Discuss each example from the lesson and invite students to share a parallel example from daily life.'
+          : 'ناقش الأمثلة الواردة في الدرس مع الطلبة، ثم اطلب منهم اقتراح مثال مشابه من واقعهم اليومي.',
+        pageRef: examples[0]?.pageRef,
+        origin: 'source',
+      });
+    }
+
+    // 5. Paired interactive check from source questions (Double-Slide Rule)
+    const primaryCheckQuestion =
+      sourceQuestions[0]?.question ||
+      (isEn
+        ? `How do the core ideas and evidence in "${title}" connect together?`
+        : `كيف تترابط المحاور الرئيسة والأدلة الواردة في درس «${title}»؟`);
     slides.push({
-      id: `slide-summary`,
+      id: 'slide-inquiry-1',
+      slideNumber: slides.length + 1,
+      layout: 'activity',
+      slideRole: 'inquiry_activity',
+      title: isEn ? 'Interactive Thinking & Textbook Check' : 'محطة تفكير ونشاط من أسئلة الدرس',
+      teachingStrategy: isEn ? 'Think-Pair-Share' : 'فكّر - زاوج - شارك',
+      bullets: [
+        primaryCheckQuestion,
+        ...(sourceQuestions.slice(1, 3).map((q) => q.question)),
+      ].slice(0, 4),
+      callout: isEn
+        ? 'Discuss in groups for 3 minutes before checking the model answer on the next slide.'
+        : 'ناقش الإجابة مع مجموعتك لمدة 3 دقائق قبل استعراض الإجابة النموذجية في الشريحة التالية.',
+      speakerNotes: isEn
+        ? 'Give groups space to reason using the textbook evidence before advancing to the feedback slide.'
+        : 'امنح المجموعات وقتًا للتفكير والاستدلال من نص الدرس قبل الانتقال إلى شريحة الإجابة النموذجية.',
+      origin: 'source',
+    });
+    slides.push({
+      id: 'slide-answer-1',
+      slideNumber: slides.length + 1,
+      layout: 'answer_feedback',
+      slideRole: 'answer_feedback',
+      title: isEn ? 'Model Answer & Source Justification' : 'الإجابة النموذجية والتعليل المستند للمصدر',
+      bullets: [
+        ...(ideas.slice(0, 3).map((m) => `${m.title}: ${m.details.slice(0, 140)}`)),
+        ...(concepts.slice(0, 2).map((c) => `${c.term}: ${c.definition.slice(0, 120)}`)),
+      ].slice(0, 5),
+      formativeQuestion: isEn
+        ? `Which piece of evidence from "${title}" best supports this conclusion?`
+        : `ما الدليل الأبرز من درس «${title}» الذي يؤكد هذا الاستنتاج؟`,
+      speakerNotes: isEn
+        ? 'Compare student answers with the textbook evidence and reinforce accurate reasoning.'
+        : 'قارن إجابات الطلبة بالتعليل الموثّق من الدرس وعزّز الإجابات الدقيقة وصحّح أي لبس مفاهيمي.',
+      origin: 'source',
+    });
+
+    // 6. Comprehensive Summary + Closing Assessment + Closing Answer
+    slides.push({
+      id: 'slide-summary',
       slideNumber: slides.length + 1,
       layout: 'summary',
       slideRole: 'summary',
-      title: isEn ? 'Lesson Summary & Key Concepts' : 'الخلاصة والمفاهيم المفتاحية',
+      title: isEn ? 'Comprehensive Lesson Summary & Concept Map' : 'الخلاصة الشاملة وخريطة محاور الدرس',
       bullets:
-        concepts.length > 0
-          ? concepts.slice(0, 4).map((c) => `${c.term}: ${c.definition.slice(0, 65)}`)
-          : [analysis.summary?.slice(0, 110) || title],
-      speakerNotes: isEn ? 'Recap the core takeaways together.' : 'لخّص أبرز ما تعلمه الطلبة في الحصة.',
+        ideas.length > 0
+          ? ideas.slice(0, 6).map((m) => `${m.title}: ${m.details.slice(0, 120)}`)
+          : concepts.length > 0
+          ? concepts.slice(0, 6).map((c) => `${c.term}: ${c.definition.slice(0, 120)}`)
+          : [analysis.summary?.slice(0, 220) || title],
+      speakerNotes: isEn
+        ? 'Review all main themes and key terms together to consolidate the complete picture of the lesson.'
+        : 'راجع مع الطلبة كامل محاور الدرس ومفاهيمه الرئيسة لتثبيت الصورة الشاملة والمترابطة للدرس.',
       origin: 'source',
     });
 
     slides.push({
-      id: `slide-close-q`,
+      id: 'slide-close-q',
       slideNumber: slides.length + 1,
       layout: 'assessment',
       slideRole: 'closing_question',
-      title: isEn ? 'Closing Assessment Question' : 'التقويم الختامي',
-      bullets: [
-        firstQuestion ||
-          (isEn
-            ? `Summarize the core principle learned in ${title} in your own words.`
-            : `لخّص بأسلوبك الفكرة الرئيسة التي تعلّمتها من درس ${title}.`),
-      ],
-      speakerNotes: isEn ? 'Give students 2 minutes to answer before feedback.' : 'امنح الطلبة دقيقتين للإجابة قبل عرض التغذية الراجعة.',
+      title: isEn ? 'Closing Assessment & Real-Life Application' : 'التقويم الختامي والربط بالحياة',
+      bullets:
+        sourceQuestions.length > 1
+          ? sourceQuestions.slice(1, 4).map((q) => q.question)
+          : [
+              sourceQuestions[0]?.question ||
+                (isEn
+                  ? `Explain the central message of "${title}" supported by one concept and one example from the lesson.`
+                  : `وضّح الفكرة المحورية لدرس «${title}» مدعومةً بمفهوم وشاهد أو مثال من الكتاب المدرسي.`),
+            ],
+      homeworkTask: isEn
+        ? `Homework: Prepare a concise structured summary of all themes in "${title}" with one practical daily-life application.`
+        : `التكليف التطبيقي: أعدّ ملخصًا منظمًا لجميع محاور درس «${title}» مع كتابة موقف تطبيقي واحد من حياتك اليومية.`,
+      speakerNotes: isEn
+        ? 'Allow students 2-3 minutes to respond before revealing the comprehensive closing answer.'
+        : 'امنح الطلبة دقيقتين إلى ثلاث دقائق للإجابة عن التقويم الختامي قبل عرض الإجابة النموذجية.',
       origin: 'source',
     });
 
     slides.push({
-      id: `slide-close-a`,
+      id: 'slide-close-a',
       slideNumber: slides.length + 1,
       layout: 'answer_feedback',
       slideRole: 'closing_answer',
-      title: isEn ? 'Model Closing Answer' : 'إجابة التقويم الختامي',
+      title: isEn ? 'Comprehensive Closing Model Answer' : 'الإجابة النموذجية الشاملة والتعزيز الختامي',
       bullets: [
-        analysis.summary?.slice(0, 120) ||
-          (isEn ? 'Aligned with the verified lesson objectives and source.' : 'إجابة متوافقة مع أهداف الدرس والمصدر المعتمد.'),
-      ],
-      speakerNotes: isEn ? 'Close the lesson by praising participation.' : 'اختم الحصة بتعزيز مشاركة الطلبة.',
+        ...splitIntoReadablePoints(analysis.summary || '').slice(0, 3),
+        isEn
+          ? 'Excellent work connecting every concept, proof, and example across the lesson!'
+          : 'أحسنتم! لقد ربطتم بين جميع محاور الدرس ومفاهيمه وأدلته وتطبيقاته العملية بنجاح.',
+      ].slice(0, 5),
+      callout: isEn
+        ? 'Well done! Keep applying the lesson values thoughtfully every day.'
+        : 'بارك الله في جهودكم وتفاعلكم المتميّز طوال الحصة.',
+      speakerNotes: isEn
+        ? 'Close the session by confirming the model answer and praising student engagement.'
+        : 'اختم الحصة بتثبيت الإجابة النموذجية الشاملة والثناء على تفاعل الطلبة ومشاركتهم.',
       origin: 'source',
     });
 
@@ -1688,42 +1875,44 @@ Include chartData ({ "type": "bar", "title": "...", "labels": [...], "values": [
 
   let deckPayload: { parsed: PresentationDeck; tokensUsed: number };
   try {
-    deckPayload = await generateWithHedgedFallback(runPrimaryDeck, runFallbackDeck, 10_000, 85_000);
+    deckPayload = await generateWithHedgedFallback(runPrimaryDeck, runFallbackDeck, 14_000, 105_000);
   } catch {
     try {
-      const compactRes = await runWithBackupFailover(
+      const recoveryRes = await runWithBackupFailover(
         () =>
           runFallbackChain(
             (m) =>
               ai.models.generateContent({
                 model: m,
-                contents: `${deckPrompt}\n\nProduce exactly 10 concise slides (3 short bullets each, max 6 words per bullet) strictly grounded in the source.\n${compactDeckJsonContract}`,
+                contents: `${deckPrompt}\n\nProduce a comprehensive deck of ${Math.min(18, targetSlides)} well-detailed slides covering ALL main ideas, concept definitions, quotes, and examples strictly grounded in the source.\n${comprehensiveDeckJsonContract}`,
                 config: {
-                  systemInstruction: 'Output strictly valid JSON with a "slides" array of 10 concise educational slides.',
+                  systemInstruction:
+                    'Output strictly valid JSON with a "slides" array covering 100% of the lesson content in rich, clear educational sentences.',
                   ...thinkingConfigFor(m, 'minimal'),
                   responseMimeType: 'application/json',
-                  maxOutputTokens: 4096,
+                  maxOutputTokens: 8192,
                 },
               }),
-            30_000,
-            45_000
+            35_000,
+            60_000
           ),
         {
           taskName: 'generateOfficialPresentationDeck',
-          systemInstruction: 'Output strictly valid JSON with a "slides" array of 10 concise educational slides.',
-          prompt: `${deckPrompt}\n\nProduce exactly 10 concise slides (3 short bullets each, max 6 words per bullet) strictly grounded in the source.\n${compactDeckJsonContract}`,
+          systemInstruction:
+            'Output strictly valid JSON with a "slides" array covering 100% of the lesson content in rich, clear educational sentences.',
+          prompt: `${deckPrompt}\n\nProduce a comprehensive deck of ${Math.min(18, targetSlides)} well-detailed slides covering ALL main ideas, concept definitions, quotes, and examples strictly grounded in the source.\n${comprehensiveDeckJsonContract}`,
           expectJson: true,
-          maxTokens: 4096,
-          timeoutMs: 45_000,
+          maxTokens: 8192,
+          timeoutMs: 60_000,
         }
       );
-      const recovered = parseJsonSafe<PresentationDeck>(compactRes.text, { slides: [] });
+      const recovered = parseJsonSafe<PresentationDeck>(recoveryRes.text, { slides: [] });
       deckPayload = {
         parsed:
           Array.isArray(recovered.slides) && recovered.slides.length > 0
             ? recovered
             : buildLocalSourceGroundedDeck(),
-        tokensUsed: compactRes.usageMetadata?.totalTokenCount ?? 0,
+        tokensUsed: recoveryRes.usageMetadata?.totalTokenCount ?? 0,
       };
     } catch {
       deckPayload = {
@@ -2089,6 +2278,7 @@ export async function generateFullLessonPackage(
   presentation?: PresentationDeck;
   electronicCompetition?: ElectronicCompetition;
   educationalGame?: EducationalGame;
+  educationalReel?: EducationalReel;
   questionBank?: QuestionBankItem[];
   qualityAudit?: QualityAudit;
   tokensUsed: number;
@@ -2098,16 +2288,36 @@ export async function generateFullLessonPackage(
   const requestedSet = new Set<RequestedLessonOutput>(
     params.requestedOutputs && params.requestedOutputs.length > 0
       ? params.requestedOutputs
-      : ['plan', 'presentation', 'questions']
+      : [
+          'plan',
+          'assistant',
+          'interactive',
+          'presentation',
+          'flashcards',
+          'mindmap',
+          'competition',
+          'game',
+          'reel',
+          'questions',
+        ]
   );
-  const wantPlan = requestedSet.has('plan');
-  const wantDeck = requestedSet.has('presentation');
+  const wantPlan = requestedSet.has('plan') || requestedSet.has('assistant');
+  const wantInteractive =
+    requestedSet.has('interactive') || requestedSet.has('flashcards') || requestedSet.has('mindmap');
+  const wantCompetition = requestedSet.has('competition');
   const wantQuestions = requestedSet.has('questions');
+  const needInteractiveBundle = wantInteractive || wantCompetition || wantQuestions;
+  const wantDeck = requestedSet.has('presentation');
   const wantGame = requestedSet.has('game');
+  const wantReel = requestedSet.has('reel');
   const totalParts =
-    (wantPlan ? 1 : 0) + (wantDeck ? 1 : 0) + (wantQuestions ? 1 : 0) + (wantGame ? 1 : 0);
+    (wantPlan ? 1 : 0) +
+    (needInteractiveBundle ? 1 : 0) +
+    (wantDeck ? 1 : 0) +
+    (wantGame ? 1 : 0) +
+    (wantReel ? 1 : 0);
   const langLabel = form.language === 'en' ? 'English' : 'Arabic';
-  const slideCount = Math.min(25, Math.max(10, form.requestedSlides || 12));
+  const slideCount = Math.min(26, Math.max(14, form.requestedSlides || 18));
   const duration = Math.min(240, Math.max(10, Math.round(Number(form.durationMinutes) || 35)));
 
   const lessonMetadataBlock = `## بيانات الدرس المحددة من المعلم (${langLabel}):
@@ -2130,21 +2340,21 @@ ${JSON.stringify(analysis)}`;
 
   const interactiveAndQuestionsPrompt = `${lessonMetadataBlock}
 
-## المطلوب (بإيجاز ووضوح تعليمي عالٍ في ${langLabel}):
+## المطلوب (بوضوح تعليمي شامل ودقيق في ${langLabel}):
 1. صمّم \`interactiveLesson\`:
    - \`openingScreen\` (عنوان، وصف موجز، سؤال تشويقي، مدة ${duration}).
-   - \`stages\`: 3–4 مراحل تفاعلية مركزة (كل مرحلة مع \`visualDiagramType\` و3–4 \`visualItems\`).
-   - \`flashcards\`: 4 بطاقات مفاهيم موجزة.
-   - \`revealCards\`: 3 بطاقات اكتشاف موجزة.
-   - \`conceptMap\`: عقدة مركزية + 3 فروع (2–3 عناصر لكل فرع).
-   - \`mcqQuestions\`: 4 أسئلة اختيار من متعدد (4 خيارات).
+   - \`stages\`: 4 مراحل تفاعلية شاملة لمحاور الدرس (كل مرحلة مع \`visualDiagramType\` و3–4 \`visualItems\`).
+   - \`flashcards\`: 6–8 بطاقات مراجعة سريعة تغطي جميع مفاهيم الدرس وأدلته وتعريفاته.
+   - \`revealCards\`: 4 بطاقات اكتشاف واستنتاج.
+   - \`conceptMap\`: عقدة مركزية + 4–5 فروع رئيسة (3 عناصر دقيقة لكل فرع تغطي كامل الدرس).
+   - \`mcqQuestions\`: 5 أسئلة اختيار من متعدد (4 خيارات).
    - \`trueFalseQuestions\`: 3 عبارات صح/خطأ مع تعليل موجز.
-   - \`fillBlankQuestions\`: 2 جملتان بفراغ \`___\`.
+   - \`fillBlankQuestions\`: 3 جمل بفراغ \`___\`.
    - \`orderingActivity\`: نشاط ترتيب من 4 خطوات.
-   - \`dragMatchActivity\`: نشاط مطابقة من 4 أزواج.
+   - \`dragMatchActivity\`: نشاط مطابقة من 4–5 أزواج.
    - \`competitionChallenge\`: 4 جولات سريعة للفريقين.
    - \`passingScore\`: 70.
-2. صمّم \`questionBank\`: 8 أسئلة متنوعة وفق مستويات بلوم (اختيار من متعدد، صح/خطأ، قصيرة، وتفكير ناقد) مع إجابات وتعليلات موجزة مستندة للمصدر فقط.`;
+2. صمّم \`questionBank\`: 8–10 أسئلة متنوعة وفق مستويات بلوم ومستويات الصعوبة (سهل، متوسط، صعب) مع إجابات وتعليلات دقيقة مستندة للمصدر فقط.`;
 
   const lessonPlanAndAuditSchema = {
     type: Type.OBJECT,
@@ -2922,12 +3132,42 @@ Provide exactly 5 rows in officialPrepForm.rows summing to ${duration} minutes.`
     return gameRes;
   };
 
+  const runReelCall = async () => {
+    const keyConcepts = (analysis.concepts || [])
+      .map((c) => (typeof c === 'string' ? c : `${c.term}: ${c.definition}`))
+      .filter(Boolean)
+      .slice(0, 12);
+    const objectives = (analysis.suggestedObjectives || []).filter(Boolean).slice(0, 8);
+    const lessonStages = (analysis.mainIdeas || []).slice(0, 6).map((m) => ({
+      title: m.title || '',
+      summary: m.details || '',
+    }));
+    const reelRes = await generateEducationalReelScript({
+      title: form.title || analysis.suggestedTitle || (form.language === 'en' ? 'Educational Reel' : 'ريلز تربوي'),
+      subject: form.subject || analysis.suggestedSubject || 'التربية الدينية',
+      stage: form.stage,
+      grade: form.grade,
+      language: form.language,
+      tone: 'storytelling',
+      visualTheme: 'royal_navy',
+      voiceName: 'Kore',
+      sceneCount: 6,
+      lessonSummary: analysis.summary || '',
+      objectives,
+      keyConcepts,
+      lessonStages,
+    });
+    reportPartDone('فيديو الريلز التربوي', 'educational reel script');
+    return reelRes;
+  };
+
   // Run ONLY the requested builders in parallel with independent hedged failover & recovery.
-  const [planCallRes, interactiveCallRes, deckResult, gameCallRes] = await Promise.all([
+  const [planCallRes, interactiveCallRes, deckResult, gameCallRes, reelCallRes] = await Promise.all([
     wantPlan ? runLessonPlanCall() : Promise.resolve(null),
-    wantQuestions ? runInteractiveAndQuestionsCall() : Promise.resolve(null),
+    needInteractiveBundle ? runInteractiveAndQuestionsCall() : Promise.resolve(null),
     wantDeck ? runDeckCall() : Promise.resolve(null),
     wantGame ? runGameCall() : Promise.resolve(null),
+    wantReel ? runReelCall() : Promise.resolve(null),
   ]);
 
   const planData = planCallRes?.data;
@@ -3336,17 +3576,19 @@ Provide exactly 5 rows in officialPrepForm.rows summing to ${duration} minutes.`
 
   return {
     ...(normalizedPlan ? { lessonPlan: normalizedPlan } : {}),
-    ...(wantQuestions ? { interactiveLesson: safeInteractiveLesson } : {}),
+    ...(wantInteractive ? { interactiveLesson: safeInteractiveLesson } : {}),
     ...(deckResult ? { presentation: deckResult.presentation } : {}),
-    ...(wantQuestions ? { electronicCompetition } : {}),
-    ...(wantQuestions ? { questionBank: safeQuestionBank } : {}),
+    ...(wantCompetition ? { electronicCompetition } : {}),
+    ...(wantQuestions || wantCompetition ? { questionBank: safeQuestionBank } : {}),
     ...(gameCallRes ? { educationalGame: gameCallRes.game } : {}),
+    ...(reelCallRes ? { educationalReel: reelCallRes.reel } : {}),
     qualityAudit,
     tokensUsed:
       (planCallRes?.tokensUsed ?? 0) +
       (interactiveCallRes?.tokensUsed ?? 0) +
       (deckResult?.tokensUsed ?? 0) +
-      (gameCallRes?.tokensUsed ?? 0),
+      (gameCallRes?.tokensUsed ?? 0) +
+      (reelCallRes?.tokensUsed ?? 0),
   };
 }
 

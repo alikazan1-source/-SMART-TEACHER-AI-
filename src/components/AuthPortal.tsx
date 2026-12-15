@@ -1,4 +1,5 @@
 import React, { useEffect, useState } from 'react';
+import { AppBrandLogo } from './AppBrandLogo';
 import {
   createUserWithEmailAndPassword,
   getRedirectResult,
@@ -293,12 +294,7 @@ export const AuthPortal: React.FC<AuthPortalProps> = ({
     <div className="min-h-screen w-full max-w-full overflow-x-clip bg-[var(--canvas)] flex flex-col transition-colors">
       {/* Clean Minimal Top Bar */}
       <header className="bg-white/90 dark:bg-[#0D1626]/90 backdrop-blur-md border-b border-[var(--line)] px-4 sm:px-6 lg:px-10 py-3.5 flex items-center justify-between gap-3 sm:gap-6 sticky top-0 z-20">
-        <span className="flex items-center gap-2.5 text-base sm:text-lg font-extrabold tracking-tight text-[var(--brand-primary)] dark:text-white whitespace-nowrap shrink-0">
-          <span className="w-8 h-8 rounded-xl bg-[var(--brand-primary)] text-[var(--brand-accent)] flex items-center justify-center text-sm font-black shadow-xs">
-            {isRtl ? 'م' : 'ST'}
-          </span>
-          <span>{copy.brand}</span>
-        </span>
+        <AppBrandLogo lang={lang} variant="light" onClick={onViewOverview} />
 
         <nav className="hidden md:flex items-center gap-6 text-sm font-semibold text-slate-600 dark:text-slate-300">
           <button

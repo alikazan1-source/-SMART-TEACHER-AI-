@@ -805,7 +805,7 @@ export const NewProjectWizard: React.FC<NewProjectWizardProps> = ({
     studentLevel: isRtl ? 'متوسط' : 'Intermediate',
     language: lang,
     lessonType: '',
-    requestedSlides: 12,
+    requestedSlides: 18,
     interactivityLevel: isRtl ? 'عالي' : 'High',
     teachingStyle: isRtl ? 'التعلم النشط والنهج البنائي' : 'Active Learning & Constructivist Inquiry',
     rawTextNotes: initialRawNotes || '',
@@ -1966,6 +1966,7 @@ export const NewProjectWizard: React.FC<NewProjectWizardProps> = ({
         ...(generated.questionBank ? { questionBank: generated.questionBank } : {}),
         ...(generated.electronicCompetition ? { electronicCompetition: generated.electronicCompetition } : {}),
         ...(generated.educationalGame ? { educationalGame: generated.educationalGame } : {}),
+        ...(generated.educationalReel ? { educationalReel: generated.educationalReel } : {}),
         designConfig: selectedDesignConfig,
         ...(generated.qualityAudit ? { qualityAudit: generated.qualityAudit } : {}),
         isShared: false,
@@ -2073,7 +2074,7 @@ export const NewProjectWizard: React.FC<NewProjectWizardProps> = ({
         semester: (form.semester.trim() || (isRtl ? 'الفصل الدراسي الأول' : 'First Semester')).slice(0, 80),
         lessonType: (form.lessonType.trim() || inferredAnalysis.suggestedLessonType || (isRtl ? 'شرح مفاهيمي وتطبيقي' : 'Conceptual')).slice(0, 100),
         durationMinutes: Math.min(240, Math.max(10, Number(form.durationMinutes) || defaultDuration || 35)),
-        requestedSlides: Math.min(30, Math.max(12, Number(form.requestedSlides) || 12)),
+        requestedSlides: Math.min(30, Math.max(14, Number(form.requestedSlides) || 18)),
       };
       setForm(resolvedForm);
 
@@ -2143,6 +2144,7 @@ export const NewProjectWizard: React.FC<NewProjectWizardProps> = ({
         ...(generated.questionBank ? { questionBank: generated.questionBank } : {}),
         ...(generated.electronicCompetition ? { electronicCompetition: generated.electronicCompetition } : {}),
         ...(generated.educationalGame ? { educationalGame: generated.educationalGame } : {}),
+        ...(generated.educationalReel ? { educationalReel: generated.educationalReel } : {}),
         designConfig: selectedDesignConfig,
         ...(generated.qualityAudit ? { qualityAudit: generated.qualityAudit } : {}),
         isShared: false,
@@ -3832,21 +3834,21 @@ export const NewProjectWizard: React.FC<NewProjectWizardProps> = ({
                 </label>
                 <input
                   type="range"
-                  min={10}
-                  max={22}
-                  value={Math.max(10, form.requestedSlides)}
+                  min={12}
+                  max={26}
+                  value={Math.max(12, form.requestedSlides)}
                   onChange={(e) => setForm({ ...form, requestedSlides: Number(e.target.value) })}
                   className="w-full accent-[#0B1F3A] mt-2"
                 />
                 <div className="flex justify-between text-[11px] text-slate-400 font-mono-num">
-                  <span>10</span>
-                  <span>14</span>
-                  <span>22</span>
+                  <span>12</span>
+                  <span>18</span>
+                  <span>26</span>
                 </div>
                 <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-1">
                   {isRtl
-                    ? 'يُطبَّق تلقائيًا: قاعدة الشريحة المزدوجة + قاعدة 6×6 + [التوجيه البصري]'
-                    : 'Auto-enforced: Double-Slide Rule + 6x6 Rule + Visual Direction'}
+                    ? 'عرض متقدم وشامل لكل ما ورد في الدرس مع الإنفوغرافيك والجداول والتوجيه البصري'
+                    : 'Comprehensive deck covering every lesson detail with infographics, tables & visual direction'}
                 </p>
               </div>
 

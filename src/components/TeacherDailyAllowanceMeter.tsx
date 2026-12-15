@@ -19,12 +19,13 @@ interface TeacherSidebarAllowanceMeterProps {
   projects: LessonProject[];
   lang: AppLanguage;
   isDemoMode: boolean;
+  variant?: 'sidebar' | 'banner';
   onClick?: () => void;
 }
 
 /**
- * Compact live depleting daily allowance meter placed inside the signed-in teacher's
- * personal sidebar identity box. Shrinks and transitions Green -> Amber -> Orange -> Red
+ * Compact live depleting daily allowance meter placed inside the site primary banner
+ * (or sidebar fallback). Shrinks and transitions Green -> Amber -> Orange -> Red
  * as the teacher consumes daily lessons and AI operations.
  */
 export const TeacherSidebarAllowanceMeter: React.FC<TeacherSidebarAllowanceMeterProps> = ({
@@ -33,6 +34,7 @@ export const TeacherSidebarAllowanceMeter: React.FC<TeacherSidebarAllowanceMeter
   projects,
   lang,
   isDemoMode,
+  variant = 'sidebar',
   onClick,
 }) => {
   const isRtl = lang === 'ar';
@@ -79,6 +81,8 @@ export const TeacherSidebarAllowanceMeter: React.FC<TeacherSidebarAllowanceMeter
   const isDepleted = summary.lessonsRemaining <= 0 || summary.opsRemaining <= 0;
   const visual = getQuotaMeterVisualState(summary.overallRemainingPct, isDepleted);
 
+  const isBanner = variant === 'banner';
+
   return (
     <button
       type="button"
@@ -88,7 +92,11 @@ export const TeacherSidebarAllowanceMeter: React.FC<TeacherSidebarAllowanceMeter
           ? 'انقر لعرض تفاصيل رصيدك اليومي المتبقي من الدروس والعمليات'
           : 'Click to view your full daily remaining allowance'
       }
-      className={`mt-2 w-full rounded-lg border px-2.5 py-2 text-start transition-colors space-y-1.5 ${visual.sidebarCardClass}`}
+      className={`${
+        isBanner
+          ? 'w-full sm:w-auto sm:min-w-[218px] max-w-[260px] rounded-xl border px-3 py-1.5 text-start transition-colors space-y-1 cursor-pointer'
+          : 'mt-2 w-full rounded-lg border px-2.5 py-2 text-start transition-colors space-y-1.5 cursor-pointer'
+      } ${visual.sidebarCardClass}`}
     >
       <div className="flex items-center justify-between gap-2 text-[11px]">
         <span className="inline-flex items-center gap-1.5 font-bold text-white truncate">
@@ -114,7 +122,7 @@ export const TeacherSidebarAllowanceMeter: React.FC<TeacherSidebarAllowanceMeter
 
       {/* Depleting bar: shrinks as teacher consumes; turns solid red warning bar when depleted */}
       <div
-        className={`h-2 w-full rounded-full overflow-hidden ${
+        className={`${isBanner ? 'h-1.5' : 'h-2'} w-full rounded-full overflow-hidden ${
           isDepleted ? 'bg-red-600/80 ring-1 ring-red-400' : 'bg-white/15'
         }`}
         role="progressbar"
@@ -132,7 +140,7 @@ export const TeacherSidebarAllowanceMeter: React.FC<TeacherSidebarAllowanceMeter
       </div>
 
       {/* What the teacher can still do today */}
-      <div className="flex items-center justify-between gap-1.5 text-[10px] text-slate-200/90 font-mono-num tabular-nums">
+      <div className="flex items-center justify-between gap-1.5 text-[10px] text-slate-200/90 font-mono-num tabular-nums whitespace-nowrap">
         <span className={summary.lessonsRemaining <= 0 ? 'text-red-300 font-bold' : ''}>
           {isRtl
             ? `متبقٍ ${summary.lessonsRemaining}/${summary.lessonsLimit} درس`

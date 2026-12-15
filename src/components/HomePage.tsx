@@ -7,11 +7,11 @@ import {
   Globe,
   Layers,
   Presentation,
-  ShieldCheck,
 } from 'lucide-react';
 import type { AppLanguage } from '../types/lesson';
 import { DESIGN_TEMPLATES } from '../data/templates';
 import { PWAInstallButton } from './PWAControls';
+import { AppBrandLogo, OFFICIAL_APP_LOGO_SRC } from './AppBrandLogo';
 import { TemplateMiniSlidePreview } from './PresentationTemplatePicker';
 import { formatSiteLastUpdated, SITE_LAST_UPDATED_ISO } from '../utils/siteUpdateInfo';
 import heroShiaTeacherImg from '../assets/images/hero_shia_teacher_1796387615792.jpg';
@@ -141,14 +141,8 @@ export const HomePage: React.FC<HomePageProps> = ({
     <div className="min-h-screen bg-[var(--canvas)] text-[var(--ink-primary)] flex flex-col transition-colors">
       {/* Strict 3-Zone Top Bar Contract */}
       <header className="bg-white/90 dark:bg-[#0D1626]/90 backdrop-blur-md border-b border-[var(--line)] px-4 sm:px-6 lg:px-12 py-3.5 sm:py-4 flex items-center justify-between gap-3 sm:gap-8 sticky top-0 z-30">
-        <a
-          href="#/"
-          className="flex items-center gap-2.5 text-base sm:text-lg font-extrabold tracking-tight text-[var(--brand-primary)] dark:text-slate-100 whitespace-nowrap shrink-0"
-        >
-          <span className="w-8 h-8 rounded-xl bg-[var(--brand-primary)] text-[var(--brand-accent)] flex items-center justify-center text-sm font-black shadow-xs">
-            {isRtl ? 'م' : 'ST'}
-          </span>
-          <span>{isRtl ? 'المعلّم الذكي' : 'SMART TEACHER AI'}</span>
+        <a href="#/" className="shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#C6A253] rounded-xl">
+          <AppBrandLogo lang={lang} variant="light" />
         </a>
 
         <nav className="hidden md:flex items-center gap-7 text-sm font-semibold text-slate-600 dark:text-slate-300">
@@ -283,7 +277,7 @@ export const HomePage: React.FC<HomePageProps> = ({
                 ))
               ) : (
                 <div className="w-full h-full flex items-center justify-center p-10 text-center text-white">
-                  <p className="text-xl font-extrabold">المعلّم الذكي – SMART TEACHER AI</p>
+                  <AppBrandLogo lang={lang} variant="splash" />
                 </div>
               )}
               <div className="absolute inset-0 bg-gradient-to-t from-[#071529]/85 via-[#0B1F3A]/15 to-transparent pointer-events-none" />
@@ -441,8 +435,15 @@ export const HomePage: React.FC<HomePageProps> = ({
       {/* Clean Quiet Footer */}
       <footer className="bg-white dark:bg-slate-900 border-t border-slate-200 dark:border-slate-800 px-6 lg:px-12 py-6">
         <div className="max-w-7xl mx-auto flex flex-wrap items-center justify-between gap-4">
-          <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500 dark:text-slate-400">
-            <ShieldCheck className="w-4 h-4 text-[#A58032] shrink-0" />
+          <div className="flex flex-wrap items-center gap-2.5 text-xs text-slate-500 dark:text-slate-400">
+            <span className="w-7 h-7 rounded-lg bg-[#EFF3F6] border border-[#C6A253]/45 overflow-hidden inline-flex items-center justify-center shrink-0">
+              <img
+                src={OFFICIAL_APP_LOGO_SRC}
+                alt="المعلّم الذكي — SMART TEACHER AI"
+                referrerPolicy="no-referrer"
+                className="w-full h-full object-cover scale-[1.4]"
+              />
+            </span>
             <span>{isRtl ? 'المعلّم الذكي – SMART TEACHER AI · جميع الحقوق محفوظة' : 'SMART TEACHER AI · All rights reserved'}</span>
             <span aria-hidden="true">·</span>
             <span>

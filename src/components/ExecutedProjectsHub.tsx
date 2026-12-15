@@ -3,12 +3,16 @@ import {
   ArrowLeft,
   ArrowRight,
   BookOpen,
+  ChevronDown,
   ClipboardList,
   Film,
   FileText,
   FolderKanban,
   Gamepad2,
   Layers,
+  LayoutGrid,
+  LayoutList,
+  Loader2,
   Network,
   Plus,
   Presentation,
@@ -27,11 +31,17 @@ import {
 
 export interface ExecutedProjectsHubProps {
   projects: LessonProject[];
+  collaboratedProjects?: LessonProject[];
+  totalLessonsCount?: number;
+  hasMoreProjects?: boolean;
+  loadingMoreProjects?: boolean;
+  onLoadMoreProjects?: () => void;
   lang: AppLanguage;
   activeProjectId?: string;
   onPrefetchProject?: (project: LessonProject) => void;
   onOpenProject: (project: LessonProject, tab?: WorkspaceTab) => void;
   onCreateProjectWithOutputs: (outputs?: RequestedLessonOutput[]) => void;
+  allLessonsSection?: React.ReactNode;
 }
 
 const CATEGORY_ICON: Record<ExecutedCategoryId, React.ComponentType<{ className?: string }>> = {
@@ -103,21 +113,41 @@ function formatShortDate(value: unknown, isRtl: boolean): string {
 
 export const ExecutedProjectsHub: React.FC<ExecutedProjectsHubProps> = ({
   projects,
+  collaboratedProjects = [],
+  totalLessonsCount,
+  hasMoreProjects = false,
+  loadingMoreProjects = false,
+  onLoadMoreProjects,
   lang,
   activeProjectId,
   onPrefetchProject,
   onOpenProject,
   onCreateProjectWithOutputs,
+  allLessonsSection,
 }) => {
   const isRtl = lang === 'ar';
+  const [viewMode, setViewMode] = useState<'all' | 'lessons' | 'categories'>('all');
   const [searchQuery, setSearchQuery] = useState('');
   const [subjectFilter, setSubjectFilter] = useState<string>('all');
   const [selectedCategory, setSelectedCategory] = useState<'all' | ExecutedCategoryId>('all');
   const [hideEmptyCategories, setHideEmptyCategories] = useState(false);
 
+  const combinedProjects = useMemo(() => {
+    const map = new Map<string, LessonProject>();
+    for (const p of projects) {
+      map.set(p.id, p);
+    }
+    for (const c of collaboratedProjects) {
+      if (!map.has(c.id)) {
+        map.set(c.id, c);
+      }
+    }
+    return Array.from(map.values());
+  }, [projects, collaboratedProjects]);
+
   const activeProjects = useMemo(
-    () => projects.filter((p) => p.status !== 'archived'),
-    [projects]
+    () => combinedProjects.filter((p) => p.status !== 'archived'),
+    [combinedProjects]
   );
 
   const availableSubjects = useMemo(() => {
@@ -181,12 +211,12 @@ export const ExecutedProjectsHub: React.FC<ExecutedProjectsHubProps> = ({
             </div>
             <div className="min-w-0">
               <h1 className="text-xl sm:text-2xl font-extrabold text-[#0B1F3A] dark:text-slate-100 leading-tight">
-                {isRtl ? 'المشاريع المنفذة حسب التصنيف' : 'Executed Projects Directory'}
+                {isRtl ? 'المشاريع والدروس المنفذة' : 'Executed Projects & Lessons'}
               </h1>
               <p className="text-xs sm:text-sm text-slate-500 dark:text-slate-400 mt-1 max-w-2xl leading-relaxed">
                 {isRtl
-                  ? 'جميع مشاريعك التعليمية المنفذة منظّمة تلقائيًا تحت عناوين واضحة (خطط الدروس، العروض التقديمية، المسابقات، الاختبارات، الألعاب، الدروس التفاعلية، الخرائط، والريلز) للوصول المباشر والتعديل.'
-                  : 'All your completed educational deliverables organized cleanly by category — Lesson Plans, Presentations, Competitions, Question Banks, Games, Interactive Lessons, Mind Maps, and Reels.'}
+                  ? 'كل دروسك ومشاريعك المنفذة في مكان واحد: القائمة الكاملة بالمجلدات وأدوات الإدارة، والتصنيف التلقائي تحت عناوين واضحة (خطط الدروس، العروض التقديمية، المسابقات، الاختبارات، الألعاب، الدروس التفاعلية، الخرائط، والريلز).'
+                  : 'All your executed lessons and completed deliverables in one place — full lesson library with folders and management tools plus automatic categorization by type.'}
               </p>
             </div>
           </div>
@@ -194,7 +224,7 @@ export const ExecutedProjectsHub: React.FC<ExecutedProjectsHubProps> = ({
           <button
             type="button"
             onClick={() => onCreateProjectWithOutputs(undefined)}
-            className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-[#0B1F3A] text-white text-xs sm:text-sm font-extrabold hover:bg-[#132E52] transition-colors whitespace-nowrap shadow-xs shrink-0"
+            className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-[#0B1F3A] text-white text-xs sm:text-sm font-extrabold hover:bg-[#132E52] transition-colors whitespace-nowrap shadow-xs shrink-0 cursor-pointer"
           >
             <Plus className="w-4 h-4 text-[#D8BA75]" />
             <span>{isRtl ? 'مشروع جديد من PDF أو صور' : 'New Project (PDF / Images)'}</span>
@@ -208,7 +238,9 @@ export const ExecutedProjectsHub: React.FC<ExecutedProjectsHubProps> = ({
               {isRtl ? 'إجمالي الدروس المنفذة' : 'Total Executed Lessons'}
             </p>
             <p className="text-2xl font-extrabold font-mono-num text-[#0B1F3A] dark:text-slate-100 mt-1">
-              {filteredProjects.length}
+              {searchQuery.trim() || subjectFilter !== 'all'
+                ? filteredProjects.length
+                : Math.max(totalLessonsCount ?? 0, activeProjects.length)}
             </p>
           </div>
           <div className="rounded-xl border border-slate-200/80 dark:border-slate-800 bg-[#F7F9FC] dark:bg-slate-950/60 p-3.5">
@@ -237,7 +269,50 @@ export const ExecutedProjectsHub: React.FC<ExecutedProjectsHubProps> = ({
           </div>
         </div>
 
+        {/* View Mode Switcher (All / Full Lessons List / Categorized Sections) */}
+        {allLessonsSection && (
+          <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-slate-100 dark:border-slate-800">
+            <button
+              type="button"
+              onClick={() => setViewMode('all')}
+              className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-extrabold transition-colors cursor-pointer ${
+                viewMode === 'all'
+                  ? 'bg-[#0B1F3A] text-white shadow-xs'
+                  : 'bg-[#F7F9FC] dark:bg-slate-800 text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-700 hover:border-[#C6A253]'
+              }`}
+            >
+              <FolderKanban className="w-3.5 h-3.5 text-[#D8BA75]" />
+              <span>{isRtl ? 'عرض الكل (القائمة + التصنيفات)' : 'All (List + Categories)'}</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setViewMode('lessons')}
+              className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-extrabold transition-colors cursor-pointer ${
+                viewMode === 'lessons'
+                  ? 'bg-[#0B1F3A] text-white shadow-xs'
+                  : 'bg-[#F7F9FC] dark:bg-slate-800 text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-700 hover:border-[#C6A253]'
+              }`}
+            >
+              <LayoutList className="w-3.5 h-3.5 text-[#D8BA75]" />
+              <span>{isRtl ? 'كل الدروس المنفذة والمجلدات' : 'All Executed Lessons & Folders'}</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setViewMode('categories')}
+              className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-extrabold transition-colors cursor-pointer ${
+                viewMode === 'categories'
+                  ? 'bg-[#0B1F3A] text-white shadow-xs'
+                  : 'bg-[#F7F9FC] dark:bg-slate-800 text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-700 hover:border-[#C6A253]'
+              }`}
+            >
+              <LayoutGrid className="w-3.5 h-3.5 text-[#D8BA75]" />
+              <span>{isRtl ? 'مصنّفة حسب العناوين (8 أقسام)' : 'By Category (8 Sections)'}</span>
+            </button>
+          </div>
+        )}
+
         {/* Search, Subject Filter & Category Switcher */}
+        {viewMode !== 'lessons' && (
         <div className="pt-4 border-t border-slate-100 dark:border-slate-800 space-y-3">
           <div className="flex flex-wrap items-center gap-2.5">
             <div className="relative flex-1 min-w-[220px]">
@@ -342,10 +417,17 @@ export const ExecutedProjectsHub: React.FC<ExecutedProjectsHubProps> = ({
             })}
           </div>
         </div>
+        )}
       </section>
 
-      {/* Empty Library State */}
-      {activeProjects.length === 0 ? (
+      {/* Moved Full Executed Lessons List & Folders (shown in 'all' and 'lessons' modes) */}
+      {allLessonsSection && (viewMode === 'all' || viewMode === 'lessons') && (
+        <div className="space-y-6">{allLessonsSection}</div>
+      )}
+
+      {/* Categorized Sections View (shown in 'all' and 'categories' modes) */}
+      {(viewMode === 'all' || viewMode === 'categories') && (
+      activeProjects.length === 0 ? (
         <section className="bg-white dark:bg-slate-900 border border-dashed border-slate-300 dark:border-slate-700 rounded-2xl p-10 text-center space-y-4">
           <div className="w-12 h-12 rounded-2xl bg-[#0B1F3A]/5 dark:bg-slate-800 text-[#A58032] flex items-center justify-center mx-auto">
             <BookOpen className="w-6 h-6" />
@@ -535,6 +617,39 @@ export const ExecutedProjectsHub: React.FC<ExecutedProjectsHubProps> = ({
               </section>
             );
           })}
+        </div>
+      )
+      )}
+
+      {/* Load More Cloud Lessons (when viewing categories only) */}
+      {viewMode === 'categories' && hasMoreProjects && onLoadMoreProjects && (
+        <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl px-6 py-4 flex flex-wrap items-center justify-between gap-3">
+          <p className="text-xs font-semibold text-slate-600 dark:text-slate-300">
+            {isRtl
+              ? `تم تحميل ${projects.length} من أصل ${Math.max(totalLessonsCount ?? 0, projects.length)} درسًا منفذًا`
+              : `Loaded ${projects.length} of ${Math.max(totalLessonsCount ?? 0, projects.length)} executed lessons`}
+          </p>
+          <button
+            type="button"
+            disabled={loadingMoreProjects}
+            onClick={onLoadMoreProjects}
+            className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-[#0B1F3A] text-white text-xs font-bold hover:bg-[#132E52] disabled:opacity-60 transition-colors whitespace-nowrap cursor-pointer"
+          >
+            {loadingMoreProjects ? (
+              <Loader2 className="w-3.5 h-3.5 animate-spin" />
+            ) : (
+              <ChevronDown className="w-3.5 h-3.5 text-[#D8BA75]" />
+            )}
+            <span>
+              {loadingMoreProjects
+                ? isRtl
+                  ? 'جارٍ تحميل المزيد...'
+                  : 'Loading more...'
+                : isRtl
+                ? 'تحميل المزيد من الدروس المنفذة'
+                : 'Load More Executed Lessons'}
+            </span>
+          </button>
         </div>
       )}
     </div>

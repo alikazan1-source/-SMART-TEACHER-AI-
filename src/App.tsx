@@ -169,8 +169,8 @@ import { useOnlineStatus } from './hooks/usePWAInstall';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { GlobalErrorFeedbackBanner } from './components/GlobalErrorFeedbackBanner';
 import { ConnectivityMonitor } from './components/ConnectivityMonitor';
-import { AiPlatformIndicator } from './components/AiPlatformIndicator';
-import { ComfortableReadingToggle } from './components/ComfortableReadingToggle';
+import { AppBrandLogo } from './components/AppBrandLogo';
+import { SiteAccountBanner } from './components/SiteAccountBanner';
 import { GroupMessagesHeaderButton } from './components/GroupMessagesHeaderButton';
 import { AdminBroadcastNotifier } from './components/AdminBroadcastNotifier';
 import { OfflineBanner, PWAInstallButton, PWAUpdateBanner } from './components/PWAControls';
@@ -181,7 +181,6 @@ import type {
 } from './components/AuthPortal';
 import type { WorkspaceTab } from './components/ProjectWorkspace';
 import { DailyAiUsageWidget } from './components/DailyAiUsageWidget';
-import { TeacherSidebarAllowanceMeter } from './components/TeacherDailyAllowanceMeter';
 import {
   SMART_FOLDER_ALL,
   SMART_FOLDER_INCOMPLETE,
@@ -393,7 +392,7 @@ function parseHashRoute(): { route: TopRoute; section: NavSection } {
   if (hash === '/calendar') return { route: 'app', section: 'calendar' };
   if (hash === '/student-tools') return { route: 'app', section: 'student-tools' };
   if (hash === '/new-project') return { route: 'app', section: 'new' };
-  if (hash === '/library') return { route: 'app', section: 'library' };
+  if (hash === '/library') return { route: 'app', section: 'executed-projects' };
   if (hash === '/presentations') return { route: 'app', section: 'presentations' };
   if (hash === '/interactive') return { route: 'app', section: 'interactive' };
   if (hash === '/questions') return { route: 'app', section: 'questions' };
@@ -408,6 +407,7 @@ function parseHashRoute(): { route: TopRoute; section: NavSection } {
 function sectionToHash(sec: NavSection): string {
   switch (sec) {
     case 'executed-projects':
+    case 'library':
       return '#/executed-projects';
     case 'lesson-bank':
       return '#/lesson-bank';
@@ -419,8 +419,6 @@ function sectionToHash(sec: NavSection): string {
       return '#/student-tools';
     case 'new':
       return '#/new-project';
-    case 'library':
-      return '#/library';
     case 'presentations':
       return '#/presentations';
     case 'interactive':
@@ -1896,10 +1894,10 @@ function SmartTeacherPlatform({
 
   if (!authReady) {
     return (
-      <div className="min-h-screen bg-[#F7F9FC] dark:bg-slate-950 flex items-center justify-center">
-        <div className="text-center space-y-2">
-          <p className="text-base font-extrabold text-[#0B1F3A] dark:text-white">المعلّم الذكي – SMART TEACHER AI</p>
-          <p className="text-xs text-slate-500 dark:text-slate-400">جارٍ تهيئة المنصة...</p>
+      <div className="min-h-screen bg-[#F7F9FC] dark:bg-slate-950 flex items-center justify-center px-4">
+        <div className="flex flex-col items-center text-center space-y-4">
+          <AppBrandLogo lang={lang} variant="splash" />
+          <p className="text-xs font-semibold text-slate-500 dark:text-slate-400">جارٍ تهيئة المنصة...</p>
         </div>
       </div>
     );
@@ -3165,15 +3163,20 @@ function SmartTeacherPlatform({
   const navGroups: Array<{
     id: string;
     label: string;
-    items: { id: NavSection; label: string; icon: React.ReactNode }[];
+    items: { id: NavSection; label: string; icon: React.ReactNode; badge?: number }[];
   }> = [
     {
       id: 'teaching',
       label: isRtl ? 'التدريس والتحضير' : 'Teaching & Prep',
       items: [
-        { id: 'dashboard', label: isRtl ? 'الرئيسية ودروسي' : 'Home & Lessons', icon: <LayoutDashboard className="w-4 h-4" /> },
+        { id: 'dashboard', label: isRtl ? 'الرئيسية' : 'Home', icon: <LayoutDashboard className="w-4 h-4" /> },
         { id: 'new', label: isRtl ? 'رفع درس جديد (PDF)' : 'Upload Lesson (PDF)', icon: <FileUp className="w-4 h-4" /> },
-        { id: 'executed-projects', label: isRtl ? 'المشاريع المنفذة' : 'Executed Projects', icon: <FolderKanban className="w-4 h-4" /> },
+        {
+          id: 'executed-projects',
+          label: isRtl ? 'المشاريع المنفذة' : 'Executed Projects',
+          icon: <FolderKanban className="w-4 h-4" />,
+          badge: effectiveProjectsCount + collaboratedProjects.length,
+        },
         { id: 'lesson-bank', label: isRtl ? 'بنك الحصص والبحث بالآية' : 'Smart Lesson Bank', icon: <Archive className="w-4 h-4" /> },
         { id: 'downloads', label: isRtl ? 'النتائج والتنزيلات' : 'Results & Downloads', icon: <FolderDown className="w-4 h-4" /> },
       ],
@@ -3338,20 +3341,17 @@ function SmartTeacherPlatform({
             sidebarCollapsed ? 'lg:w-[76px]' : 'lg:w-[264px]'
           } lg:shrink-0 lg:shadow-none bg-gradient-to-b from-[var(--brand-primary)] via-[var(--brand-primary)] to-[#071529] text-white flex-col no-print transition-[width] duration-200 border-e border-white/[0.07]`}
         >
-          <div className={`${sidebarCollapsed ? 'lg:px-3' : 'px-4'} py-4 border-b border-white/10 flex items-center justify-between gap-2`}>
-            <button
-              type="button"
+          <div
+            className={`${
+              sidebarCollapsed ? 'lg:px-3 lg:flex-col lg:justify-center lg:gap-2.5' : 'px-4 justify-between gap-2'
+            } py-3.5 border-b border-white/10 flex items-center`}
+          >
+            <AppBrandLogo
+              lang={lang}
+              variant="sidebar"
+              iconOnly={sidebarCollapsed}
               onClick={() => handleNavClick('dashboard')}
-              className={`flex items-center gap-2.5 text-start min-w-0 group ${sidebarCollapsed ? 'lg:hidden' : ''}`}
-            >
-              <span className="w-9 h-9 rounded-xl bg-white/10 border border-[var(--brand-accent)]/40 flex items-center justify-center shrink-0 text-sm font-extrabold text-[var(--brand-accent)] group-hover:bg-white/15 transition-colors">
-                {isRtl ? 'م' : 'ST'}
-              </span>
-              <div className="min-w-0">
-                <p className="text-[15px] font-extrabold tracking-tight text-white truncate leading-tight">{copy.brand}</p>
-                <p className="text-[10.5px] text-[var(--brand-accent)]/90 font-semibold mt-0.5 tracking-wide">SMART TEACHER AI</p>
-              </div>
-            </button>
+            />
             <button
               type="button"
               onClick={toggleSidebarCollapsed}
@@ -3410,11 +3410,13 @@ function SmartTeacherPlatform({
                   const isHomeGroup =
                     item.id === 'dashboard' &&
                     (section === 'dashboard' ||
-                      section === 'library' ||
                       section === 'presentations' ||
                       section === 'interactive' ||
                       section === 'questions');
-                  const active = !activeProject && (section === item.id || isHomeGroup);
+                  const isExecutedGroup =
+                    item.id === 'executed-projects' &&
+                    (section === 'executed-projects' || section === 'library');
+                  const active = !activeProject && (section === item.id || isHomeGroup || isExecutedGroup);
                   return (
                     <button
                       key={item.id}
@@ -3433,9 +3435,20 @@ function SmartTeacherPlatform({
                       <span className={`shrink-0 transition-colors ${active ? 'text-[var(--brand-accent)]' : 'text-slate-400'}`}>
                         {item.icon}
                       </span>
-                      <span className={`truncate ${sidebarCollapsed ? 'lg:hidden' : ''}`}>
+                      <span className={`truncate flex-1 text-start ${sidebarCollapsed ? 'lg:hidden' : ''}`}>
                         {item.label}
                       </span>
+                      {typeof item.badge === 'number' && item.badge > 0 && !sidebarCollapsed && (
+                        <span
+                          className={`px-1.5 py-0.5 rounded-md text-[10.5px] font-mono-num font-bold tabular-nums shrink-0 ${
+                            active
+                              ? 'bg-[var(--brand-accent)] text-[#0B1F3A]'
+                              : 'bg-white/10 text-slate-200'
+                          }`}
+                        >
+                          {item.badge}
+                        </span>
+                      )}
                     </button>
                   );
                 })}
@@ -3484,77 +3497,8 @@ function SmartTeacherPlatform({
             )}
           </nav>
 
-          {/* Teacher Identity & Quick Appearance / Auth Actions Footer */}
-          <div className={`p-3 border-t border-white/10 bg-black/15 space-y-2.5 ${sidebarCollapsed ? 'lg:hidden' : ''}`}>
-            <div className="px-1.5 space-y-1.5">
-              <div className="flex items-center gap-2.5">
-                <span className="w-8 h-8 rounded-full bg-white/12 border border-[var(--brand-accent)]/40 text-[var(--brand-accent)] text-xs font-extrabold flex items-center justify-center shrink-0">
-                  {(effectiveProfile.displayName || 'T').trim().charAt(0).toUpperCase()}
-                </span>
-                <div className="min-w-0 flex-1">
-                  <p className="text-xs font-bold text-white truncate">{effectiveProfile.displayName}</p>
-                  <p className="text-[10.5px] text-slate-300/80 truncate">{effectiveProfile.email}</p>
-                </div>
-              </div>
-              {(effectiveProfile.fileNumber || isAdmin) && (
-                <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[10.5px] ps-1">
-                  {effectiveProfile.fileNumber && (
-                    <span className="text-[var(--brand-accent)] font-mono-num font-semibold truncate">
-                      {isRtl ? `ملف: ${effectiveProfile.fileNumber}` : `File: ${effectiveProfile.fileNumber}`}
-                    </span>
-                  )}
-                  {isAdmin && (
-                    <span className="text-[var(--brand-accent)] font-bold">
-                      · {isRtl ? 'مدير المنصة' : 'Admin'}
-                    </span>
-                  )}
-                </div>
-              )}
-              <button
-                type="button"
-                onClick={() => handleNavClick('settings')}
-                className="w-full flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-xl bg-white/[0.07] hover:bg-white/[0.13] transition-colors text-start"
-              >
-                <span className="flex items-center gap-1.5 text-[11px] font-bold text-[var(--brand-accent)] truncate">
-                  <Award className="w-3.5 h-3.5 shrink-0" />
-                  <span className="truncate">
-                    {isRtl
-                      ? `المستوى ${teacherGamification.level} · ${teacherGamification.earnedBadgesCount}/${teacherGamification.totalBadgesCount} أوسمة`
-                      : `Lvl ${teacherGamification.level} · ${teacherGamification.earnedBadgesCount}/${teacherGamification.totalBadgesCount} Badges`}
-                  </span>
-                </span>
-                <span className="text-[10px] font-mono-num text-slate-300 shrink-0">
-                  {teacherGamification.totalXp} XP
-                </span>
-              </button>
-              <TeacherSidebarAllowanceMeter
-                uid={effectiveProfile.uid}
-                planTier={effectiveProfile.planTier}
-                projects={projects}
-                lang={lang}
-                isDemoMode={isDemoSession}
-                onClick={() => {
-                  handleNavClick('dashboard');
-                  window.setTimeout(() => {
-                    document
-                      .getElementById('teacher-daily-allowance')
-                      ?.scrollIntoView({ behavior: 'smooth', block: 'center' });
-                  }, 120);
-                }}
-              />
-              <AiPlatformIndicator lang={lang} variant="sidebar" />
-              <ComfortableReadingToggle
-                enabled={Boolean(appearance.comfortableReading)}
-                onToggle={() =>
-                  setAppearance((prev) => ({
-                    ...prev,
-                    comfortableReading: !prev.comfortableReading,
-                  }))
-                }
-                lang={lang}
-                variant="sidebar"
-              />
-            </div>
+          {/* Compact Sidebar Quick Actions Footer (Language, Theme, Tour, Sign Out) */}
+          <div className={`p-3 border-t border-white/10 bg-black/15 space-y-2 ${sidebarCollapsed ? 'lg:hidden' : ''}`}>
             <div className="flex items-center gap-1.5">
               <button
                 type="button"
@@ -3637,6 +3581,33 @@ function SmartTeacherPlatform({
 
         {/* Main Workspace Canvas */}
         <div className="flex-1 flex flex-col min-w-0 w-full max-w-full">
+          {/* Organized Primary Site Banner: Identity, Level/Badges/XP, Daily Allowance, AI Agent & Reading Mode */}
+          <SiteAccountBanner
+            profile={effectiveProfile}
+            isAdmin={isAdmin}
+            isDemoSession={isDemoSession}
+            projects={projects}
+            lang={lang}
+            gamification={teacherGamification}
+            comfortableReading={Boolean(appearance.comfortableReading)}
+            onToggleComfortableReading={() =>
+              setAppearance((prev) => ({
+                ...prev,
+                comfortableReading: !prev.comfortableReading,
+              }))
+            }
+            onGoHome={() => handleNavClick('dashboard')}
+            onOpenSettings={() => handleNavClick('settings')}
+            onOpenAllowanceDetails={() => {
+              handleNavClick('dashboard');
+              window.setTimeout(() => {
+                document
+                  .getElementById('teacher-daily-allowance')
+                  ?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+              }, 120);
+            }}
+          />
+
           {/* Top Contextual Header — Clean, airy glass bar with single unmistakable primary CTA */}
           <header className="sticky top-0 z-30 bg-white/90 dark:bg-[#0D1626]/90 backdrop-blur-md border-b border-slate-200/80 dark:border-slate-800/90 px-3 sm:px-6 py-2.5 sm:py-3 flex items-center justify-between gap-3 sm:gap-5 no-print transition-colors">
             <div className="flex items-center gap-2 sm:gap-3 min-w-0 flex-1">
@@ -3692,19 +3663,6 @@ function SmartTeacherPlatform({
                 totalQuestions={allQuestionsCount}
                 onNavigate={(target) => handleNavClick(target)}
               />
-              <div className="hidden md:inline-flex">
-                <ComfortableReadingToggle
-                  enabled={Boolean(appearance.comfortableReading)}
-                  onToggle={() =>
-                    setAppearance((prev) => ({
-                      ...prev,
-                      comfortableReading: !prev.comfortableReading,
-                    }))
-                  }
-                  lang={lang}
-                  variant="header"
-                />
-              </div>
               <div className="hidden sm:inline-flex">
                 <ConnectivityMonitor lang={lang} />
               </div>
@@ -3790,7 +3748,6 @@ function SmartTeacherPlatform({
                 className={`flex flex-col items-center justify-center gap-0.5 min-h-[46px] py-1 rounded-xl text-[10px] font-bold transition-colors active:scale-95 ${
                   !activeProject &&
                   (section === 'dashboard' ||
-                    section === 'library' ||
                     section === 'presentations' ||
                     section === 'interactive' ||
                     section === 'questions')
@@ -4229,23 +4186,6 @@ function SmartTeacherPlatform({
                   onOpenProjectQuestions={(proj) => openProject(proj, 'questions')}
                 />
               </Suspense>
-            ) : section === 'executed-projects' ? (
-              <Suspense fallback={<LazyFallback isRtl={isRtl} />}>
-                <ExecutedProjectsHub
-                  projects={projects}
-                  lang={lang}
-                  activeProjectId={focusedHomeProjectId}
-                  onPrefetchProject={prefetchProjectForWorkspace}
-                  onOpenProject={(proj, tab) => openProject(proj, tab || 'hub')}
-                  onCreateProjectWithOutputs={(outputs) => {
-                    setPendingUploadFiles([]);
-                    setPendingInitialNotes('');
-                    setPendingRequestedOutputs(outputs);
-                    setWizardInitialMode('quick');
-                    navigateToHash('#/new-project');
-                  }}
-                />
-              </Suspense>
             ) : section === 'downloads' ? (
               <Suspense fallback={<LazyFallback isRtl={isRtl} />}>
                 <ResultsDownloadsHub
@@ -4340,7 +4280,7 @@ function SmartTeacherPlatform({
                 {section === 'dashboard' && (
                   <section className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-stretch">
                     {/* Direct PDF Dropzone right on Home Page */}
-                    <div className="lg:col-span-8 app-surface-card rounded-2xl p-5 sm:p-7 flex flex-col justify-between gap-5 transition-colors min-w-0">
+                    <div className="hero-upload-card-enter lg:col-span-8 app-surface-card rounded-2xl p-5 sm:p-7 flex flex-col justify-between gap-5 transition-colors min-w-0">
                       <div className="space-y-2.5">
                         <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1">
                           <p className="text-xs font-bold text-[var(--brand-accent-strong)] dark:text-[var(--brand-accent)]">
@@ -4456,13 +4396,13 @@ function SmartTeacherPlatform({
                           setHomeDragOver(false);
                           void handleHomeFileSelect(e.dataTransfer.files);
                         }}
-                        className={`group rounded-2xl border-2 border-dashed p-5 sm:p-6 text-center cursor-pointer transition-all duration-200 flex flex-col items-center justify-center gap-3 ${
+                        className={`hero-upload-dropzone group rounded-2xl border-2 border-dashed p-5 sm:p-6 text-center cursor-pointer transition-all duration-200 flex flex-col items-center justify-center gap-3 ${
                           homeDragOver
                             ? 'border-[var(--brand-accent-strong)] bg-[var(--brand-accent-soft)] scale-[1.005]'
                             : 'border-slate-300/90 dark:border-slate-700 bg-[#F8FAFD] dark:bg-slate-950/50 hover:border-[#C6A253] hover:bg-[#FCFBF7] dark:hover:bg-slate-900/90'
                         }`}
                       >
-                        <div className="w-12 h-12 rounded-2xl bg-[var(--brand-primary)] text-[var(--brand-accent)] flex items-center justify-center shadow-sm transition-transform duration-200 group-hover:-translate-y-0.5">
+                        <div className="hero-upload-icon-pulse w-12 h-12 rounded-2xl bg-[var(--brand-primary)] text-[var(--brand-accent)] flex items-center justify-center shadow-sm transition-transform duration-200 group-hover:-translate-y-0.5">
                           <Upload className="w-5 h-5" />
                         </div>
                         <div className="space-y-1">
@@ -4709,90 +4649,131 @@ function SmartTeacherPlatform({
                   </Suspense>
                 )}
 
-                {/* Shared Collaborative Lessons (Real-Time Co-Editing with Colleagues) */}
-                {section === 'dashboard' && collaboratedProjects.length > 0 && (
-                  <section className="bg-white dark:bg-slate-900 border border-emerald-200 dark:border-emerald-900/70 rounded-xl overflow-hidden transition-colors">
-                    <div className="px-6 py-4 border-b border-emerald-100 dark:border-emerald-900/50 flex flex-wrap items-center justify-between gap-2 bg-emerald-50/40 dark:bg-emerald-950/20">
-                      <div>
-                        <h2 className="text-base font-bold text-[#0B1F3A] dark:text-white flex items-center gap-2">
-                          <Users className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
-                          <span>{isRtl ? 'دروس العمل الجماعي المشتركة معي' : 'Shared Collaborative Lessons'}</span>
+                {/* Dashboard Gateway Card to Moved Executed Projects Hub */}
+                {section === 'dashboard' && (
+                  <section className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-5 sm:p-6 flex flex-wrap items-center justify-between gap-4 transition-colors">
+                    <div className="flex items-start gap-3.5 min-w-0">
+                      <div className="w-11 h-11 rounded-2xl bg-[#0B1F3A] text-[#D8BA75] flex items-center justify-center shrink-0">
+                        <FolderKanban className="w-5 h-5" />
+                      </div>
+                      <div className="min-w-0">
+                        <h2 className="text-base font-extrabold text-[#0B1F3A] dark:text-white flex flex-wrap items-center gap-2">
+                          <span>{isRtl ? 'كل الدروس والمشاريع المنفذة' : 'All Executed Lessons & Projects'}</span>
+                          <span className="px-2 py-0.5 rounded-md bg-[#F8F3E6] dark:bg-slate-800 text-xs font-mono-num font-bold text-[#0B1F3A] dark:text-[#D8BA75]">
+                            {effectiveProjectsCount + collaboratedProjects.length}
+                          </span>
                         </h2>
-                        <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                        <p className="text-xs text-slate-500 dark:text-slate-400 mt-1 max-w-xl leading-relaxed">
                           {isRtl
-                            ? 'دروس انضممت إليها مع زملائك للتعديل المباشر في الوقت الفعلي عبر Firestore.'
-                            : 'Lessons you joined with colleagues for real-time collaborative editing via Firestore.'}
+                            ? 'تم نقل جميع دروسك المحضّرة ودروس العمل الجماعي والمجلدات والتصنيفات (خطط الدروس، العروض، المسابقات، الاختبارات، الألعاب) إلى خانة «المشاريع المنفذة» لتنظيم أسهل ووصول أسرع.'
+                            : 'All your prepared lessons, collaborative projects, folders, and categorized deliverables are now organized inside the Executed Projects section.'}
                         </p>
                       </div>
-                      <span className="text-xs font-bold tabular-nums text-emerald-700 dark:text-emerald-400">
-                        {isRtl ? `${collaboratedProjects.length} درس مشترك` : `${collaboratedProjects.length} shared`}
-                      </span>
                     </div>
-                    <div className="divide-y divide-slate-100 dark:divide-slate-800">
-                      {collaboratedProjects.map((cProj) => (
-                        <div
-                          key={cProj.id}
-                          className="px-6 py-4 flex flex-wrap items-center justify-between gap-4 hover:bg-slate-50/70 dark:hover:bg-slate-800/40 transition-colors"
-                        >
-                          <div className="min-w-0">
-                            <div className="text-sm font-extrabold text-[#0B1F3A] dark:text-white truncate">
-                              {cProj.title}
-                            </div>
-                            <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-slate-500 dark:text-slate-400">
-                              <span>{cProj.subject}</span>
-                              {cProj.grade && (
-                                <>
-                                  <span aria-hidden="true">·</span>
-                                  <span>{cProj.grade}</span>
-                                </>
-                              )}
-                              <span aria-hidden="true">·</span>
-                              <span className="font-semibold text-emerald-700 dark:text-emerald-400">
-                                {isRtl ? 'عمل جماعي مباشر' : 'Live Co-Editing'}
-                              </span>
-                              {cProj.lastEditedBy?.displayName && (
-                                <>
-                                  <span aria-hidden="true">·</span>
-                                  <span>
-                                    {isRtl ? 'آخر تعديل:' : 'Last edit:'} {cProj.lastEditedBy.displayName}
-                                  </span>
-                                </>
-                              )}
-                            </div>
-                          </div>
-                          <button
-                            type="button"
-                            onClick={() => openProject(cProj, 'hub')}
-                            className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-emerald-700 text-white text-xs font-bold hover:bg-emerald-800 transition-colors whitespace-nowrap shrink-0"
-                          >
-                            <Users className="w-3.5 h-3.5" />
-                            <span>{isRtl ? 'فتح للتعديل المباشر' : 'Open & Co-Edit'}</span>
-                          </button>
-                        </div>
-                      ))}
-                    </div>
+                    <button
+                      type="button"
+                      onClick={() => handleNavClick('executed-projects')}
+                      className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-[var(--brand-primary)] text-white text-xs sm:text-sm font-extrabold hover:bg-[var(--brand-primary-hover)] active:scale-[0.98] transition-all whitespace-nowrap cursor-pointer shrink-0"
+                    >
+                      <FolderKanban className="w-4 h-4 text-[var(--brand-accent)]" />
+                      <span>{isRtl ? 'فتح خانة المشاريع المنفذة' : 'Open Executed Projects'}</span>
+                    </button>
                   </section>
                 )}
 
-                {/* Calm Projects List */}
-                <section className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl overflow-hidden transition-colors">
-                  <div className="px-6 py-4 border-b border-slate-200 dark:border-slate-800 flex flex-wrap items-center justify-between gap-3">
-                    <div>
-                      <h2 className="text-base font-bold text-[#0B1F3A] dark:text-white">
-                        {section === 'presentations'
-                          ? copy.nav.presentations
-                          : section === 'interactive'
-                          ? copy.nav.interactive
-                          : isRtl
-                          ? 'دروسي المحضّرة'
-                          : 'My Prepared Lessons'}
-                      </h2>
-                      <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-                        {isRtl
-                          ? 'انقر على أي درس لعرض أيقوناته الثمانية الكبيرة (التحضير، التفاعلي، PowerPoint، المسابقة، الألعاب، البنك، التحقق، المشاركة).'
-                          : 'Click any lesson to open its 8 colorful module icons.'}
-                      </p>
-                    </div>
+                {/* All Executed Lessons + Collaborative Lessons (Moved into Executed Projects / Filtered Views) */}
+                {section !== 'dashboard' && (() => {
+                  const executedLessonsManagement = (
+                    <>
+                      {/* Shared Collaborative Lessons (Real-Time Co-Editing with Colleagues) */}
+                      {collaboratedProjects.length > 0 && (
+                        <section className="bg-white dark:bg-slate-900 border border-emerald-200 dark:border-emerald-900/70 rounded-xl overflow-hidden transition-colors">
+                          <div className="px-6 py-4 border-b border-emerald-100 dark:border-emerald-900/50 flex flex-wrap items-center justify-between gap-2 bg-emerald-50/40 dark:bg-emerald-950/20">
+                            <div>
+                              <h2 className="text-base font-bold text-[#0B1F3A] dark:text-white flex items-center gap-2">
+                                <Users className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
+                                <span>{isRtl ? 'دروس العمل الجماعي المشتركة معي' : 'Shared Collaborative Lessons'}</span>
+                              </h2>
+                              <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                                {isRtl
+                                  ? 'دروس انضممت إليها مع زملائك للتعديل المباشر في الوقت الفعلي عبر Firestore.'
+                                  : 'Lessons you joined with colleagues for real-time collaborative editing via Firestore.'}
+                              </p>
+                            </div>
+                            <span className="text-xs font-bold tabular-nums text-emerald-700 dark:text-emerald-400">
+                              {isRtl ? `${collaboratedProjects.length} درس مشترك` : `${collaboratedProjects.length} shared`}
+                            </span>
+                          </div>
+                          <div className="divide-y divide-slate-100 dark:divide-slate-800">
+                            {collaboratedProjects.map((cProj) => (
+                              <div
+                                key={cProj.id}
+                                onMouseEnter={() => prefetchProjectForWorkspace(cProj)}
+                                className="px-6 py-4 flex flex-wrap items-center justify-between gap-4 hover:bg-slate-50/70 dark:hover:bg-slate-800/40 transition-colors"
+                              >
+                                <div className="min-w-0">
+                                  <div className="text-sm font-extrabold text-[#0B1F3A] dark:text-white truncate">
+                                    {cProj.title}
+                                  </div>
+                                  <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-slate-500 dark:text-slate-400">
+                                    <span>{cProj.subject}</span>
+                                    {cProj.grade && (
+                                      <>
+                                        <span aria-hidden="true">·</span>
+                                        <span>{cProj.grade}</span>
+                                      </>
+                                    )}
+                                    <span aria-hidden="true">·</span>
+                                    <span className="font-semibold text-emerald-700 dark:text-emerald-400">
+                                      {isRtl ? 'عمل جماعي مباشر' : 'Live Co-Editing'}
+                                    </span>
+                                    {cProj.lastEditedBy?.displayName && (
+                                      <>
+                                        <span aria-hidden="true">·</span>
+                                        <span>
+                                          {isRtl ? 'آخر تعديل:' : 'Last edit:'} {cProj.lastEditedBy.displayName}
+                                        </span>
+                                      </>
+                                    )}
+                                  </div>
+                                </div>
+                                <button
+                                  type="button"
+                                  onPointerDown={() => prefetchProjectForWorkspace(cProj)}
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    openProject(cProj, 'hub');
+                                  }}
+                                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-emerald-700 text-white text-xs font-bold hover:bg-emerald-800 active:scale-[0.98] transition-all whitespace-nowrap shrink-0 cursor-pointer"
+                                >
+                                  <Users className="w-3.5 h-3.5" />
+                                  <span>{isRtl ? 'فتح في مساحة العمل' : 'Open in Workspace'}</span>
+                                </button>
+                              </div>
+                            ))}
+                          </div>
+                        </section>
+                      )}
+
+                      {/* Calm Projects List (All Executed Lessons) */}
+                      <section className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl overflow-hidden transition-colors">
+                        <div className="px-6 py-4 border-b border-slate-200 dark:border-slate-800 flex flex-wrap items-center justify-between gap-3">
+                          <div>
+                            <h2 className="text-base font-bold text-[#0B1F3A] dark:text-white">
+                              {section === 'presentations'
+                                ? copy.nav.presentations
+                                : section === 'interactive'
+                                ? copy.nav.interactive
+                                : isRtl
+                                ? 'كل الدروس المنفذة'
+                                : 'All Executed Lessons'}
+                            </h2>
+                            <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                              {isRtl
+                                ? 'انقر على أي درس لفتحه فورًا في مساحة العمل مع جميع مكوناته وأدوات المجلدات والتصدير والمشاركة.'
+                                : 'Click any executed lesson to open it immediately in the workspace with folders, exports, and sharing.'}
+                            </p>
+                          </div>
 
                     <div className="flex flex-wrap items-center gap-2">
                       <div className="relative w-full sm:w-56">
@@ -4916,7 +4897,11 @@ function SmartTeacherPlatform({
                   />
 
                   {/* Collapsible Stage / Grade / Semester Filter Strip */}
-                  {(showHomeFilters || section !== 'dashboard') && (
+                  {(showHomeFilters ||
+                    stageFilter !== 'all' ||
+                    gradeFilter !== 'all' ||
+                    semesterFilter !== 'all' ||
+                    groupByGrade) && (
                     <div className="px-6 py-3 bg-[#F7F9FC] dark:bg-slate-950/60 border-b border-slate-200 dark:border-slate-800 flex flex-wrap items-center justify-between gap-3">
                       <div className="flex flex-wrap items-center gap-1.5">
                         <button
@@ -5463,6 +5448,38 @@ function SmartTeacherPlatform({
                     </div>
                   )}
                 </section>
+                    </>
+                  );
+
+                  if (section === 'executed-projects' || section === 'library') {
+                    return (
+                      <Suspense fallback={<LazyFallback isRtl={isRtl} />}>
+                        <ExecutedProjectsHub
+                          projects={projects}
+                          collaboratedProjects={collaboratedProjects}
+                          totalLessonsCount={effectiveProjectsCount + collaboratedProjects.length}
+                          hasMoreProjects={Boolean(!isDemoSession && user && hasMoreProjects)}
+                          loadingMoreProjects={loadingMoreProjects}
+                          onLoadMoreProjects={() => void handleLoadMoreProjects()}
+                          lang={lang}
+                          activeProjectId={focusedHomeProjectId}
+                          onPrefetchProject={prefetchProjectForWorkspace}
+                          onOpenProject={(proj, tab) => openProject(proj, tab || 'hub')}
+                          onCreateProjectWithOutputs={(outputs) => {
+                            setPendingUploadFiles([]);
+                            setPendingInitialNotes('');
+                            setPendingRequestedOutputs(outputs);
+                            setWizardInitialMode('quick');
+                            navigateToHash('#/new-project');
+                          }}
+                          allLessonsSection={executedLessonsManagement}
+                        />
+                      </Suspense>
+                    );
+                  }
+
+                  return executedLessonsManagement;
+                })()}
 
                 {section === 'dashboard' && (
                   <footer className="pt-2 pb-1 border-t border-slate-200/80 dark:border-slate-800/80 flex flex-wrap items-center justify-between gap-2 text-xs text-slate-500 dark:text-slate-400">

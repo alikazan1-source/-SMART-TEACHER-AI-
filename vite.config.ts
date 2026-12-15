@@ -15,7 +15,13 @@ export default defineConfig(() => {
       tailwindcss(),
       VitePWA({
         registerType: 'autoUpdate',
-        includeAssets: ['icon.svg', 'apple-touch-icon.png', 'pwa-192x192.png', 'pwa-512x512.png'],
+        includeAssets: [
+          'favicon.ico',
+          'apple-touch-icon.png',
+          'pwa-192x192.png',
+          'pwa-512x512.png',
+          'assets/aistudio/d437b922-f24f-45b9-80ec-9e94477331fc_294c46c6.jfif',
+        ],
         manifest: {
           id: '/',
           name: 'المعلّم الذكي – SMART TEACHER AI',
@@ -51,7 +57,7 @@ export default defineConfig(() => {
         },
         workbox: {
           maximumFileSizeToCacheInBytes: 5 * 1024 * 1024,
-          globPatterns: ['**/*.{js,css,html,ico,png,svg,woff,woff2,jpg}'],
+          globPatterns: ['**/*.{js,css,html,ico,png,svg,woff,woff2,jpg,jfif}'],
           navigateFallbackDenylist: [/^\/api\//],
           runtimeCaching: [
             {

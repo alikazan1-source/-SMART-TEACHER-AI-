@@ -1509,6 +1509,7 @@ export type GeneratedPackageResult = {
   questionBank?: QuestionBankItem[];
   electronicCompetition?: ElectronicCompetition;
   educationalGame?: EducationalGame;
+  educationalReel?: EducationalReel;
   qualityAudit?: QualityAudit;
   tokensUsed: number;
 };

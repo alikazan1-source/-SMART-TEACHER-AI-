@@ -75,14 +75,14 @@ export const ComfortableReadingToggle: React.FC<ComfortableReadingToggleProps> =
         aria-checked={enabled}
         onClick={onToggle}
         title={tooltip}
-        className={`inline-flex items-center gap-2 px-3 py-1.5 rounded-lg border text-xs font-bold transition-all duration-200 whitespace-nowrap shrink-0 ${
+        className={`inline-flex items-center gap-2 px-3 py-2 rounded-xl border text-xs font-bold transition-all duration-200 whitespace-nowrap shrink-0 cursor-pointer ${
           enabled
             ? 'bg-emerald-500/25 border-emerald-300/60 text-emerald-100 shadow-xs'
-            : 'bg-white/10 border-white/15 text-slate-100 hover:bg-white/20'
+            : 'bg-white/[0.07] border-white/12 text-slate-100 hover:bg-white/[0.13]'
         }`}
       >
         <BookOpen className={`w-3.5 h-3.5 shrink-0 ${enabled ? 'text-emerald-300' : 'text-[#D8BA75]'}`} />
-        <span>{label}</span>
+        <span>{isRtl ? 'وضع القراءة المريحة' : 'Comfortable Reading'}</span>
         <span
           aria-hidden="true"
           className={`relative inline-flex h-4 w-7 shrink-0 items-center rounded-full transition-colors duration-200 ${
