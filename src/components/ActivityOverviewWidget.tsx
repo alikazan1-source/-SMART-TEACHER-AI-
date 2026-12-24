@@ -4,6 +4,7 @@ import {
   BookOpen,
   CalendarDays,
   FileQuestion,
+  PieChart,
   Presentation,
   TrendingUp,
   Upload,
@@ -14,6 +15,7 @@ interface ActivityOverviewWidgetProps {
   projects: LessonProject[];
   lang: AppLanguage;
   onStartNewLesson?: () => void;
+  onOpenDetailedAnalytics?: () => void;
 }
 
 type RangeMode = 'month_weeks' | 'six_months';
@@ -50,6 +52,7 @@ export const ActivityOverviewWidget: React.FC<ActivityOverviewWidgetProps> = ({
   projects,
   lang,
   onStartNewLesson,
+  onOpenDetailedAnalytics,
 }) => {
   const isRtl = lang === 'ar';
   const [rangeMode, setRangeMode] = useState<RangeMode>('month_weeks');
@@ -225,6 +228,16 @@ export const ActivityOverviewWidget: React.FC<ActivityOverviewWidgetProps> = ({
               </button>
             ))}
           </div>
+          {onOpenDetailedAnalytics && (
+            <button
+              type="button"
+              onClick={onOpenDetailedAnalytics}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-[#C6A253]/70 bg-[#FAF5E8]/80 dark:bg-slate-800 text-[#0B1F3A] dark:text-[#E5C67E] text-xs font-extrabold hover:border-[#9E782B] hover:bg-[#FAF5E8] dark:hover:bg-slate-700 transition-colors whitespace-nowrap cursor-pointer"
+            >
+              <PieChart className="w-3.5 h-3.5 text-[#9E782B] dark:text-[#D8BA75]" />
+              <span>{isRtl ? 'تحليلات تفصيلية' : 'Detailed Breakdown'}</span>
+            </button>
+          )}
         </div>
       </div>
 

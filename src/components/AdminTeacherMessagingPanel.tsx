@@ -32,6 +32,7 @@ import type {
   TeacherMessageRecord,
   TeacherProfile,
 } from '../types/lesson';
+import { BidiChatText, resolveChatTextDir } from './BidiChatText';
 
 interface UnifiedTeacherRecipient {
   key: string;
@@ -479,6 +480,7 @@ export const AdminTeacherMessagingPanel: React.FC<AdminTeacherMessagingPanelProp
               <input
                 id="admin-msg-subject"
                 type="text"
+                dir={resolveChatTextDir(subject, isRtl)}
                 maxLength={180}
                 value={subject}
                 onChange={(e) => setSubject(e.target.value)}
@@ -487,7 +489,11 @@ export const AdminTeacherMessagingPanel: React.FC<AdminTeacherMessagingPanelProp
                     ? 'مثال: مستجدات جديدة في منصة المعلّم الذكي لهذا الأسبوع'
                     : 'e.g., New SMART TEACHER AI updates for this week'
                 }
-                className="w-full px-3.5 py-2.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm text-[#0B1F3A] dark:text-white placeholder:text-slate-400 focus:outline-none focus:border-[var(--brand-primary)]"
+                className={`w-full px-3.5 py-2.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm text-[#0B1F3A] dark:text-white placeholder:text-slate-400 focus:outline-none focus:border-[var(--brand-primary)] ${
+                  resolveChatTextDir(subject, isRtl) === 'rtl'
+                    ? 'text-right chat-arabic-rtl'
+                    : 'text-left'
+                }`}
               />
             </div>
 
@@ -507,6 +513,7 @@ export const AdminTeacherMessagingPanel: React.FC<AdminTeacherMessagingPanelProp
               <textarea
                 id="admin-msg-body"
                 rows={7}
+                dir={resolveChatTextDir(body, isRtl)}
                 maxLength={4000}
                 value={body}
                 onChange={(e) => setBody(e.target.value)}
@@ -515,7 +522,11 @@ export const AdminTeacherMessagingPanel: React.FC<AdminTeacherMessagingPanelProp
                     ? 'اكتب هنا تفاصيل المستجدات أو رسالتك الخاصة للمعلمين المشاركين داخل التطبيق...'
                     : 'Write platform updates or your custom message for teachers inside the app...'
                 }
-                className="w-full px-3.5 py-3 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm leading-relaxed text-[#0B1F3A] dark:text-white placeholder:text-slate-400 focus:outline-none focus:border-[var(--brand-primary)] resize-y"
+                className={`w-full px-3.5 py-3 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm leading-relaxed text-[#0B1F3A] dark:text-white placeholder:text-slate-400 focus:outline-none focus:border-[var(--brand-primary)] resize-y ${
+                  resolveChatTextDir(body, isRtl) === 'rtl'
+                    ? 'text-right chat-arabic-rtl'
+                    : 'text-left'
+                }`}
               />
             </div>
 
@@ -526,13 +537,21 @@ export const AdminTeacherMessagingPanel: React.FC<AdminTeacherMessagingPanelProp
                   <p className="text-[11px] font-bold text-[#D8BA75]">
                     {getCategoryLabel(category)} · {isRtl ? 'إشعار داخل التطبيق' : 'In-App Notification'}
                   </p>
-                  <p className="text-base font-extrabold mt-1">
+                  <p
+                    dir={resolveChatTextDir(subject, isRtl)}
+                    className={`text-base font-extrabold mt-1 ${
+                      resolveChatTextDir(subject, isRtl) === 'rtl' ? 'text-right chat-arabic-rtl' : 'text-left'
+                    }`}
+                  >
                     {subject.trim() || (isRtl ? '(بدون عنوان)' : '(No subject)')}
                   </p>
                   <p className="text-[11px] text-slate-300 mt-0.5">{platformName}</p>
                 </div>
-                <div className="p-5 space-y-2.5 text-xs text-slate-700 dark:text-slate-200 leading-relaxed whitespace-pre-wrap">
-                  <p>{body.trim() || (isRtl ? '(نص الرسالة سيظهر هنا)' : '(Message body)')}</p>
+                <div className="p-5 space-y-2.5 text-xs text-slate-700 dark:text-slate-200">
+                  <BidiChatText
+                    text={body.trim() || (isRtl ? '(نص الرسالة سيظهر هنا)' : '(Message body)')}
+                    defaultRtl={isRtl}
+                  />
                   <p className="pt-3 border-t border-slate-200 dark:border-slate-800 text-[11px] text-slate-500">
                     {isRtl
                       ? `مرسلة من: ${adminName || adminEmail}`
@@ -931,8 +950,12 @@ export const AdminTeacherMessagingPanel: React.FC<AdminTeacherMessagingPanelProp
                   </div>
 
                   {isExpanded && (
-                    <div className="p-4 rounded-lg bg-[#F8FAFC] dark:bg-slate-950/60 border border-slate-200 dark:border-slate-800 text-xs text-slate-700 dark:text-slate-200 leading-relaxed whitespace-pre-wrap">
-                      {msg.body}
+                    <div className="p-4 rounded-lg bg-[#F8FAFC] dark:bg-slate-950/60 border border-slate-200 dark:border-slate-800">
+                      <BidiChatText
+                        text={msg.body}
+                        defaultRtl={isRtl}
+                        className="text-xs text-slate-700 dark:text-slate-200"
+                      />
                     </div>
                   )}
                 </div>

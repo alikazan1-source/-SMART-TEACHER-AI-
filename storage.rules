@@ -13,15 +13,27 @@ service firebase.storage {
     }
 
     function isValidSegment(seg) {
-      return seg is string && seg.size() >= 1 && seg.size() <= 160 && seg.matches('^[a-zA-Z0-9._\\-]+$');
+      return seg is string
+        && seg.size() >= 1
+        && seg.size() <= 160
+        && seg != '.'
+        && seg != '..'
+        && !seg.matches('.*\\.\\..*')
+        && seg.matches('^[a-zA-Z0-9._\\-]+$');
     }
 
     function isAllowedLessonContentType(ct) {
       return ct in [
         'application/pdf',
+        'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
         'image/png',
         'image/jpeg',
         'image/webp',
+        'image/gif',
+        'image/bmp',
+        'image/avif',
+        'image/heic',
+        'image/heif',
         'text/plain',
         'text/markdown',
         'text/html',

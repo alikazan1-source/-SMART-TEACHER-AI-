@@ -103,13 +103,13 @@ export const HeaderLessonBreadcrumb: React.FC<HeaderLessonBreadcrumbProps> = ({
       </button>
       <span className="hidden sm:inline text-slate-300 dark:text-slate-600 text-xs select-none">/</span>
 
-      <div className="relative min-w-0">
+      <div className="relative min-w-0 flex-1 sm:flex-initial">
         <button
           type="button"
           onClick={() => setSwitcherOpen((v) => !v)}
           aria-expanded={switcherOpen}
           title={isRtl ? 'تبديل سريع إلى درس آخر' : 'Switch quickly to another lesson'}
-          className="inline-flex items-center gap-1.5 px-2 py-1.5 -mx-1 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800 text-sm font-bold text-[#0B1F3A] dark:text-slate-100 transition-colors max-w-[165px] sm:max-w-[300px] md:max-w-[360px]"
+          className="inline-flex items-center gap-1.5 min-h-[44px] sm:min-h-0 px-2 py-1.5 -mx-1 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800 text-[13.5px] sm:text-sm font-bold text-[#0B1F3A] dark:text-slate-100 transition-colors max-w-full sm:max-w-[300px] md:max-w-[360px]"
         >
           <span className="truncate">{cleanActiveTitle}</span>
           {projects.length > 1 && (
@@ -123,10 +123,10 @@ export const HeaderLessonBreadcrumb: React.FC<HeaderLessonBreadcrumbProps> = ({
 
         {switcherOpen && projects.length > 1 && (
           <div
-            className="fixed inset-x-3 top-16 sm:absolute sm:inset-auto sm:start-0 sm:mt-2 sm:w-[340px] rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 shadow-2xl overflow-hidden z-50"
+            className="fixed inset-x-3 top-16 sm:absolute sm:inset-auto sm:start-0 sm:mt-2 sm:w-[340px] rounded-2xl sm:rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 shadow-2xl overflow-hidden z-50"
             role="menu"
           >
-            <div className="p-2 border-b border-slate-100 dark:border-slate-800">
+            <div className="p-2.5 sm:p-2 border-b border-slate-100 dark:border-slate-800">
               <div className="relative">
                 <Search className="w-3.5 h-3.5 text-slate-400 absolute top-1/2 -translate-y-1/2 start-2.5" />
                 <input
@@ -135,12 +135,12 @@ export const HeaderLessonBreadcrumb: React.FC<HeaderLessonBreadcrumbProps> = ({
                   value={filterText}
                   onChange={(e) => setFilterText(e.target.value)}
                   placeholder={isRtl ? 'تبديل سريع إلى درس...' : 'Switch to lesson...'}
-                  className="w-full ps-8 pe-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-[#F7F9FC] dark:bg-slate-950 text-xs text-[#0B1F3A] dark:text-slate-100 focus:outline-none focus:border-[var(--brand-primary)]"
+                  className="w-full ps-8 pe-2.5 py-2 sm:py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-[#F7F9FC] dark:bg-slate-950 text-xs text-[#0B1F3A] dark:text-slate-100 focus:outline-none focus:border-[var(--brand-primary)]"
                 />
               </div>
             </div>
 
-            <div className="max-h-72 overflow-y-auto py-1">
+            <div className="max-h-[60dvh] sm:max-h-72 overflow-y-auto py-1">
               {switchableLessons.length === 0 ? (
                 <p className="px-3 py-4 text-center text-xs text-slate-500 dark:text-slate-400">
                   {isRtl ? 'لا توجد دروس مطابقة.' : 'No matching lessons.'}
@@ -158,7 +158,7 @@ export const HeaderLessonBreadcrumb: React.FC<HeaderLessonBreadcrumbProps> = ({
                         setSwitcherOpen(false);
                         if (!isCurrent) onSelectProject(proj);
                       }}
-                      className={`w-full flex items-center gap-2.5 px-3 py-2 text-start transition-colors ${
+                      className={`w-full flex items-center gap-2.5 px-3 py-2.5 sm:py-2 min-h-[44px] sm:min-h-0 text-start transition-colors ${
                         isCurrent
                           ? 'bg-[var(--brand-accent-soft)]/50 dark:bg-slate-800 text-[#0B1F3A] dark:text-white'
                           : 'text-[#0B1F3A] dark:text-slate-200 hover:bg-[#F7F9FC] dark:hover:bg-slate-800/70'
@@ -167,7 +167,7 @@ export const HeaderLessonBreadcrumb: React.FC<HeaderLessonBreadcrumbProps> = ({
                       <BookOpen className="w-3.5 h-3.5 text-[var(--brand-accent-strong)] dark:text-[var(--brand-accent)] shrink-0" />
                       <div className="min-w-0 flex-1">
                         <p className="text-xs font-bold truncate">{cleanTitle}</p>
-                        <p className="text-[10px] text-slate-500 dark:text-slate-400 truncate">
+                        <p className="text-[10.5px] sm:text-[10px] text-slate-500 dark:text-slate-400 truncate">
                           {[proj.subject, proj.grade].filter(Boolean).join(' · ')}
                         </p>
                       </div>

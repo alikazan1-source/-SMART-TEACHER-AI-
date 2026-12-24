@@ -32,9 +32,12 @@ export function normalizePublicOrigin(raw: string): string {
   if (!repaired) return '';
   try {
     const parsed = new URL(repaired);
+    if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
+      return '';
+    }
     return parsed.origin;
   } catch {
-    return repaired.replace(/\/+$/, '');
+    return '';
   }
 }
 

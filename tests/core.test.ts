@@ -99,6 +99,21 @@ import {
   extractLessonPlanKeyConcepts,
 } from '../src/utils/flashcardDeckBuilder';
 import type { LessonProject, PresentationSlide } from '../src/types/lesson';
+import fs from 'fs';
+import os from 'os';
+import path from 'path';
+import { DurableJobStore } from '../server/jobPersistence';
+import {
+  buildUnifiedPrintableHtml,
+  escapeExportHtml,
+  normalizeExportText,
+  sanitizeExportFilename as sanitizeUnifiedExportFilename,
+} from '../src/services/exporters/unifiedExportKit';
+import {
+  buildLmsAssignmentBundle,
+  buildScorm12ManifestXml,
+  buildScorm12ZipPackage,
+} from '../src/services/scormLmsExporter';
 
 function base64Url(input: Buffer | string): string {
   const buf = typeof input === 'string' ? Buffer.from(input, 'utf-8') : input;
@@ -244,6 +259,19 @@ describe('Server Daily Teacher Quota Enforcement', () => {
     );
     expect(adminSnap.isAdminTier).toBe(true);
     expect(adminSnap.lessonsLimit).toBeGreaterThanOrEqual(100);
+  });
+
+  it('enforces the 5-lessons-per-day default cap for teachers and blocks the 6th lesson', () => {
+    const now = new Date('2026-12-16T12:00:00Z');
+    for (let i = 1; i <= 5; i++) {
+      const res = reserveTeacherDailyQuota('uid_cap_5', 'lesson', { emailVerified: true }, now);
+      expect(res.allowed).toBe(true);
+      expect(res.snapshot.lessonsUsed).toBe(i);
+      expect(res.snapshot.lessonsLimit).toBe(5);
+    }
+    const sixth = reserveTeacherDailyQuota('uid_cap_5', 'lesson', { emailVerified: true }, now);
+    expect(sixth.allowed).toBe(false);
+    expect(sixth.snapshot.lessonsRemaining).toBe(0);
   });
 });
 
@@ -1192,6 +1220,137 @@ describe('AI Quota Cooldown & Backup Provider 404 Failover Resilience', () => {
       else process.env.OPENAI_API_KEY = prevOpenAi;
     }
   });
+
+  it('discovers live Groq models via /models once across concurrent tasks instead of hitting retired 404 slugs', async () => {
+    const prevGroq = process.env.GROQ_API_KEY;
+    const prevOpenRouter = process.env.OPENROUTER_API_KEY;
+    const prevOpenAi = process.env.OPENAI_API_KEY;
+    process.env.GROQ_API_KEY = 'gsk_test_live_discovery_key_12345';
+    delete process.env.OPENROUTER_API_KEY;
+    delete process.env.OPENAI_API_KEY;
+
+    let modelsFetchCount = 0;
+    const requestedModels: string[] = [];
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const url = String(input);
+      if (url.endsWith('/openai/v1/models')) {
+        modelsFetchCount += 1;
+        return new Response(
+          JSON.stringify({
+            data: [
+              { id: 'whisper-large-v3', active: true },
+              { id: 'openai/gpt-oss-120b', active: true, context_window: 131072 },
+              { id: 'openai/gpt-oss-20b', active: true, context_window: 131072 },
+            ],
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+      const parsed = JSON.parse(String(init?.body || '{}')) as { model?: string };
+      requestedModels.push(String(parsed.model || ''));
+      return new Response(
+        JSON.stringify({
+          choices: [{ message: { content: '{"title":"اختبار"}' } }],
+          usage: { total_tokens: 33 },
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    });
+
+    try {
+      const [gameRes, reelRes] = await Promise.all([
+        generateWithBackupProviders({
+          taskName: 'generateEducationalGame',
+          prompt: 'Return JSON',
+          expectJson: true,
+        }),
+        generateWithBackupProviders({
+          taskName: 'generateEducationalReelScript',
+          prompt: 'Return JSON',
+          expectJson: true,
+        }),
+      ]);
+
+      expect(modelsFetchCount).toBe(1);
+      expect(gameRes.providerId).toBe('groq');
+      expect(gameRes.model).toBe('openai/gpt-oss-120b');
+      expect(reelRes.model).toBe('openai/gpt-oss-120b');
+      expect(requestedModels).toEqual(['openai/gpt-oss-120b', 'openai/gpt-oss-120b']);
+    } finally {
+      fetchSpy.mockRestore();
+      if (prevGroq === undefined) delete process.env.GROQ_API_KEY;
+      else process.env.GROQ_API_KEY = prevGroq;
+      if (prevOpenRouter === undefined) delete process.env.OPENROUTER_API_KEY;
+      else process.env.OPENROUTER_API_KEY = prevOpenRouter;
+      if (prevOpenAi === undefined) delete process.env.OPENAI_API_KEY;
+      else process.env.OPENAI_API_KEY = prevOpenAi;
+    }
+  });
+
+  it('immediately cools down OpenRouter on policy-blocked 404 without probing extra models or logging console.error when backup recovers', async () => {
+    const prevGroq = process.env.GROQ_API_KEY;
+    const prevOpenRouter = process.env.OPENROUTER_API_KEY;
+    const prevOpenAi = process.env.OPENAI_API_KEY;
+    delete process.env.GROQ_API_KEY;
+    process.env.OPENROUTER_API_KEY = 'sk-or-v1-test_key_policy_404_12345';
+    process.env.OPENAI_API_KEY = 'sk-test-openai-recovery-key-12345';
+
+    let openRouterCompletions = 0;
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = String(input);
+      if (url.includes('openrouter.ai/api/v1/models')) {
+        return new Response(
+          JSON.stringify({
+            data: [
+              { id: 'google/gemma-3-27b-it:free', context_length: 32768 },
+              { id: 'qwen/qwen3-next-80b:free', context_length: 65536 },
+            ],
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+      if (url.includes('openrouter.ai/api/v1/chat/completions')) {
+        openRouterCompletions += 1;
+        return new Response(
+          JSON.stringify({
+            error: { message: 'No endpoints found matching your data policy (Free model publication).' },
+          }),
+          { status: 404, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+      return new Response(
+        JSON.stringify({
+          choices: [{ message: { content: '{"recovered":true}' } }],
+          usage: { total_tokens: 21 },
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    });
+
+    try {
+      const res = await generateWithBackupProviders({
+        taskName: 'generateEducationalGame',
+        prompt: 'Return JSON',
+        expectJson: true,
+        preferredProviderId: 'openrouter',
+      });
+
+      expect(res.providerId).toBe('openai');
+      expect(openRouterCompletions).toBe(1);
+      expect(isBackupProviderInCooldown('openrouter')).toBe(true);
+      expect(errorSpy).not.toHaveBeenCalled();
+    } finally {
+      errorSpy.mockRestore();
+      fetchSpy.mockRestore();
+      if (prevGroq === undefined) delete process.env.GROQ_API_KEY;
+      else process.env.GROQ_API_KEY = prevGroq;
+      if (prevOpenRouter === undefined) delete process.env.OPENROUTER_API_KEY;
+      else process.env.OPENROUTER_API_KEY = prevOpenRouter;
+      if (prevOpenAi === undefined) delete process.env.OPENAI_API_KEY;
+      else process.env.OPENAI_API_KEY = prevOpenAi;
+    }
+  });
 });
 
 describe('5 Religious Competition Accreditation Standards, Revised Bloom Weighting & Zero-Reference-Document Rule', () => {
@@ -1853,6 +2012,130 @@ describe('Advanced Comprehensive Presentation Rules', () => {
     expect(enforced.slides[s2Idx + 1]?.id).toBe('s3');
   });
 });
+
+describe('DurableJobStore: Disk Persistence, TTL Expiry & Path Traversal Guard', () => {
+  it('persists jobs across restarts, prunes expired entries, and rejects unsafe traversal keys', () => {
+    const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'smart-teacher-test-jobs-'));
+    try {
+      interface SampleJob {
+        status: string;
+        progress: number;
+        updatedAt: number;
+      }
+
+      const store1 = new DurableJobStore<SampleJob>({
+        namespace: 'unit_test_ns',
+        ttlMs: 60_000,
+        maxEntries: 5,
+        rootDir: tmpRoot,
+      });
+
+      const now = Date.now();
+      store1.set('job_valid_001', { status: 'running', progress: 45, updatedAt: now });
+      store1.set('job_expired_002', { status: 'done', progress: 100, updatedAt: now - 120_000 });
+      // Unsafe key should not write outside confined baseDir
+      store1.set('../escape_attempt', { status: 'bad', progress: 0, updatedAt: now });
+
+      // Simulate process restart by instantiating a fresh DurableJobStore on the same directory
+      const store2 = new DurableJobStore<SampleJob>({
+        namespace: 'unit_test_ns',
+        ttlMs: 60_000,
+        maxEntries: 5,
+        rootDir: tmpRoot,
+      });
+
+      expect(store2.get('job_valid_001')).toMatchObject({ status: 'running', progress: 45 });
+      expect(store2.get('job_expired_002')).toBeUndefined();
+      expect(fs.existsSync(path.join(tmpRoot, 'escape_attempt.json'))).toBe(false);
+    } finally {
+      fs.rmSync(tmpRoot, { recursive: true, force: true });
+    }
+  });
+});
+
+describe('Unified Export Kit & SCORM 1.2 / LMS Exporter', () => {
+  it('sanitizes filenames, escapes untrusted HTML, enforces Twelver salutation, and supports dyslexia-friendly print HTML', () => {
+    expect(sanitizeUnifiedExportFilename('درس: الصدق / <اختبار>?*')).toBe('درس-الصدق-اختبار');
+    expect(escapeExportHtml('<img src=x onerror="alert(1)">')).toBe(
+      '&lt;img src=x onerror=&quot;alert(1)&quot;&gt;'
+    );
+    expect(normalizeExportText('قال النبي محمد صلى الله عليه وسلم')).toBe(
+      'قال النبي محمد صلى الله عليه وآله وسلم'
+    );
+
+    const html = buildUnifiedPrintableHtml({
+      title: 'ورقة <متمايزة>',
+      lang: 'ar',
+      bodyHtml: '<p>محتوى تعليمي</p>',
+      dyslexiaFriendly: true,
+    });
+    expect(html).toContain('dir="rtl"');
+    expect(html).toContain('&lt;متمايزة&gt;');
+    expect(html).toContain('line-height: 2.05');
+  });
+
+  it('builds a valid SCORM 1.2 manifest, zip package, and Google Classroom / Teams assignment bundle', async () => {
+    const manifest = buildScorm12ManifestXml({
+      identifier: 'lesson-42',
+      title: 'درس <الصدق>',
+      description: 'شرح قيمة الصدق',
+    });
+    expect(manifest).toContain('<schemaversion>1.2</schemaversion>');
+    expect(manifest).toContain('href="index.html"');
+    expect(manifest).toContain('&lt;الصدق&gt;');
+
+    const sampleProject = {
+      id: 'proj_scorm_1',
+      title: 'قيمة الصدق في سيرة النبي صلى الله عليه وسلم',
+      subject: 'التربية الإسلامية',
+      grade: 'الصف السابع',
+      language: 'ar',
+      lessonPlan: {
+        objectives: [{ id: 'o1', text: 'أن يوضّح الطالب أثر الصدق في المجتمع' }],
+        homework: { optional: false, task: 'كتابة فقرة عن موقف صادق', estimatedMinutes: 10 },
+      },
+      presentation: {
+        slides: [
+          { id: 's1', slideNumber: 1, layout: 'cover', title: 'قيمة الصدق', bullets: ['الصدق طمأنينة'] },
+        ],
+      },
+      questionBank: [
+        {
+          id: 'q1',
+          question: 'ما ثمرة الصدق في المجتمع؟',
+          options: ['انتشار الثقة', 'ضعف الروابط'],
+          answer: 'انتشار الثقة',
+        },
+      ],
+    } as unknown as LessonProject;
+
+    const pkg = await buildScorm12ZipPackage({
+      project: sampleProject,
+      teacherName: 'أ. علي',
+      schoolName: 'ثانوية المصطفى',
+    });
+    expect(pkg.filename).toContain('SCORM-1.2.zip');
+    expect(pkg.quizCount).toBe(1);
+
+    const zip = await JSZip.loadAsync(await pkg.blob.arrayBuffer());
+    expect(zip.file('imsmanifest.xml')).toBeTruthy();
+    expect(zip.file('scorm_api.js')).toBeTruthy();
+    const indexHtml = await zip.file('index.html')!.async('string');
+    expect(indexHtml).toContain('صلى الله عليه وآله وسلم');
+    expect(indexHtml).toContain('scorm_api.js');
+
+    const lms = buildLmsAssignmentBundle({
+      project: sampleProject,
+      shareUrl: 'https://example.edu/lesson/1',
+      teacherName: 'أ. علي',
+    });
+    expect(lms.googleClassroomShareUrl).toContain('classroom.google.com/share');
+    expect(lms.teamsShareUrl).toContain('teams.microsoft.com/share');
+    expect(lms.assignmentCopyText).toContain('كتابة فقرة عن موقف صادق');
+    expect(lms.assignmentCopyText).toContain('صلى الله عليه وآله وسلم');
+  });
+});
+
 
 
 

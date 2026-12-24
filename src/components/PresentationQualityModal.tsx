@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle,
   ArrowLeft,
@@ -9,6 +9,7 @@ import {
   Image as ImageIcon,
   Loader2,
   MessageSquareText,
+  Palette,
   Shapes,
   ShieldCheck,
   Wand2,
@@ -19,6 +20,13 @@ import {
   auditPresentationBeforeExport,
   type SlideAuditCategory,
 } from '../services/presentationQualityAudit';
+import {
+  extractCurrentDeckColors,
+  resolvePptxExportPalette,
+  type PptxPaletteArchetypeId,
+  type PptxPaletteColors,
+} from '../data/pptxPaletteArchetypes';
+import { PptxPaletteArchetypeSelector } from './PptxPaletteArchetypeSelector';
 
 interface PresentationQualityModalProps {
   open: boolean;
@@ -30,7 +38,7 @@ interface PresentationQualityModalProps {
   onClose: () => void;
   onJumpToSlide: (slideIndex: number) => void;
   onAutoEnrichMedia: () => Promise<void>;
-  onProceedExport: () => Promise<void>;
+  onProceedExport: (palette?: PptxPaletteColors, saveToDeck?: boolean) => Promise<void>;
 }
 
 export const PresentationQualityModal: React.FC<PresentationQualityModalProps> = ({
@@ -46,6 +54,23 @@ export const PresentationQualityModal: React.FC<PresentationQualityModalProps> =
   onProceedExport,
 }) => {
   const [filter, setFilter] = useState<'all' | 'warnings' | 'suggestions'>('all');
+  const [showPalettePicker, setShowPalettePicker] = useState(false);
+  const [selectedArchetypeId, setSelectedArchetypeId] = useState<PptxPaletteArchetypeId>('keep_current');
+  const [customColors, setCustomColors] = useState<PptxPaletteColors>(() =>
+    extractCurrentDeckColors(designConfig)
+  );
+  const [savePaletteToDeck, setSavePaletteToDeck] = useState(true);
+
+  useEffect(() => {
+    if (!open) return;
+    setSelectedArchetypeId('keep_current');
+    setCustomColors(extractCurrentDeckColors(designConfig));
+  }, [open, designConfig]);
+
+  const resolvedPalette = useMemo(
+    () => resolvePptxExportPalette(selectedArchetypeId, designConfig, customColors),
+    [selectedArchetypeId, designConfig, customColors]
+  );
 
   const audit = useMemo(
     () => auditPresentationBeforeExport(slides, designConfig),
@@ -319,6 +344,75 @@ export const PresentationQualityModal: React.FC<PresentationQualityModalProps> =
           )}
         </div>
 
+        {/* Pre-Export Color Palette Archetype Bar */}
+        <div className="px-6 py-3 border-t border-slate-200 dark:border-slate-800 bg-[#F8FAFD] dark:bg-slate-900/90 shrink-0 space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2.5 min-w-0">
+              <Palette className="w-4 h-4 text-[var(--brand-accent-strong)] dark:text-[var(--brand-accent)] shrink-0" />
+              <span className="text-xs font-extrabold text-[#0B1F3A] dark:text-white">
+                {isRtl ? 'لوحة ألوان PowerPoint قبل التصدير:' : 'Pre-Export PowerPoint Palette:'}
+              </span>
+              <span className="inline-flex items-center gap-1" aria-hidden="true">
+                <span
+                  className="w-4 h-4 rounded border border-black/15"
+                  style={{ backgroundColor: resolvedPalette.primaryColor }}
+                />
+                <span
+                  className="w-3.5 h-3.5 rounded border border-black/15"
+                  style={{ backgroundColor: resolvedPalette.accentColor }}
+                />
+                <span
+                  className="w-3.5 h-3.5 rounded border border-slate-300 dark:border-slate-600"
+                  style={{ backgroundColor: resolvedPalette.backgroundColor }}
+                />
+              </span>
+            </div>
+
+            <button
+              type="button"
+              onClick={() => setShowPalettePicker((prev) => !prev)}
+              className="text-xs font-bold text-[var(--brand-primary)] dark:text-[var(--brand-accent)] hover:underline cursor-pointer whitespace-nowrap"
+            >
+              {showPalettePicker
+                ? isRtl
+                  ? 'إخفاء لوحات الألوان'
+                  : 'Hide Palettes'
+                : isRtl
+                ? 'اختيار لوحة ألوان مخصّصة'
+                : 'Choose Color Archetype'}
+            </button>
+          </div>
+
+          {showPalettePicker && (
+            <div className="space-y-2.5 pt-1 max-h-60 overflow-y-auto pe-1">
+              <PptxPaletteArchetypeSelector
+                selectedId={selectedArchetypeId}
+                onSelectId={setSelectedArchetypeId}
+                currentDesign={designConfig}
+                customColors={customColors}
+                onCustomColorsChange={setCustomColors}
+                isRtl={isRtl}
+                compact
+              />
+              {selectedArchetypeId !== 'keep_current' && (
+                <label className="flex items-center gap-2 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={savePaletteToDeck}
+                    onChange={(e) => setSavePaletteToDeck(e.target.checked)}
+                    className="rounded border-slate-300 text-[var(--brand-primary)] focus:ring-[var(--brand-accent)]"
+                  />
+                  <span className="text-[11px] font-semibold text-slate-600 dark:text-slate-300">
+                    {isRtl
+                      ? 'حفظ لوحة الألوان المختارة على العرض داخل المشروع أيضًا'
+                      : 'Also save chosen palette to this lesson deck'}
+                  </span>
+                </label>
+              )}
+            </div>
+          )}
+        </div>
+
         {/* Footer */}
         <div className="px-6 py-3.5 border-t border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/80 flex flex-wrap items-center justify-between gap-3 shrink-0">
           <button
@@ -333,7 +427,12 @@ export const PresentationQualityModal: React.FC<PresentationQualityModalProps> =
           <button
             type="button"
             disabled={exportingPptx || enrichingExternalMedia}
-            onClick={() => void onProceedExport()}
+            onClick={() =>
+              void onProceedExport(
+                resolvedPalette,
+                selectedArchetypeId !== 'keep_current' && savePaletteToDeck
+              )
+            }
             className="inline-flex items-center gap-2 px-5 py-2 rounded-lg bg-[#0B1F3A] dark:bg-[#C6A253] text-white dark:text-[#0B1F3A] text-xs font-extrabold hover:bg-[#132C4E] dark:hover:bg-[#D8BA75] transition-colors disabled:opacity-60 whitespace-nowrap"
           >
             {exportingPptx ? (

@@ -106,6 +106,7 @@ interface NewProjectWizardProps {
 }
 
 const MAX_FILE_SIZE = 20 * 1024 * 1024;
+const MAX_UPLOAD_FILES = 10;
 // Custom Blob.slice() chunking parameters: chunks stay strictly <= 1MB (512KB binary ~685KB base64)
 // so large lesson files upload reliably over weak school Wi-Fi or 3G mobile networks.
 const MAX_UPLOAD_CHUNK_BYTES = 512 * 1024;
@@ -781,7 +782,7 @@ export const NewProjectWizard: React.FC<NewProjectWizardProps> = ({
       setPreparingFiles(true);
       try {
         const prepared = await Promise.all(
-          valid.slice(0, 4).map(async (f) => optimizeFileForUpload(await materializeFileInMemory(f)))
+          valid.slice(0, MAX_UPLOAD_FILES).map(async (f) => optimizeFileForUpload(await materializeFileInMemory(f)))
         );
         if (!cancelled && prepared.length > 0) {
           setFiles(prepared);
@@ -1254,10 +1255,18 @@ export const NewProjectWizard: React.FC<NewProjectWizardProps> = ({
         }
       }
       if (valid.length > 0) {
-        // Adaptive tightening if multiple textbook photos exceed a 2.0MB mobile payload budget
-        const merged = [...files, ...valid].slice(0, 4);
+        const combined = [...files, ...valid];
+        if (combined.length > MAX_UPLOAD_FILES) {
+          setError(
+            isRtl
+              ? `الحد الأقصى المسموح به هو ${MAX_UPLOAD_FILES} صور أو ملفات دفعة واحدة — تم اعتماد أول ${MAX_UPLOAD_FILES} ملفات.`
+              : `Maximum ${MAX_UPLOAD_FILES} images/files allowed at once — kept the first ${MAX_UPLOAD_FILES} files.`
+          );
+        }
+        // Adaptive tightening if multiple textbook photos exceed a 3.5MB mobile payload budget
+        const merged = combined.slice(0, MAX_UPLOAD_FILES);
         const totalSize = merged.reduce((sum, item) => sum + item.size, 0);
-        if (totalSize > 2.0 * 1024 * 1024) {
+        if (totalSize > 3.5 * 1024 * 1024) {
           const tightened = await Promise.all(
             merged.map((item) => optimizeFileForUpload(item, { maxDim: 1080, quality: 0.72 }))
           );
@@ -2780,7 +2789,9 @@ export const NewProjectWizard: React.FC<NewProjectWizardProps> = ({
                   <span className="text-xs sm:text-sm font-bold text-[#0B1F3A] dark:text-slate-100">
                     {isRtl ? 'معرض الصور' : 'Photo Gallery'}
                   </span>
-                  <span className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">JPG · PNG · HEIC</span>
+                  <span className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
+                    {isRtl ? 'حتى 10 صور دفعة واحدة · JPG · PNG · HEIC' : 'Up to 10 photos at once · JPG · PNG · HEIC'}
+                  </span>
                   <input
                     type="file"
                     multiple
@@ -3378,8 +3389,8 @@ export const NewProjectWizard: React.FC<NewProjectWizardProps> = ({
               </h2>
               <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
                 {isRtl
-                  ? 'يدعم استخراج النص والـ OCR للملفات المصورة وتحليل الجداول والرسوم · الحد الأقصى 20 ميجابايت لكل ملف (حتى 4 ملفات).'
-                  : 'Supports text extraction, OCR for scanned pages, tables & diagrams · Up to 20MB per file (max 4 files).'}
+                  ? 'يدعم استخراج النص والـ OCR للملفات المصورة وتحليل الجداول والرسوم · الحد الأقصى 20 ميجابايت لكل ملف (حتى 10 صور/ملفات دفعة واحدة).'
+                  : 'Supports text extraction, OCR for scanned pages, tables & diagrams · Up to 20MB per file (max 10 images/files at once).'}
               </p>
             </div>
 
@@ -3430,7 +3441,9 @@ export const NewProjectWizard: React.FC<NewProjectWizardProps> = ({
                   <span className="text-xs sm:text-sm font-bold text-[#0B1F3A] dark:text-slate-100">
                     {isRtl ? 'اختيار من معرض الصور' : 'Pick from Gallery'}
                   </span>
-                  <span className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">JPG · PNG · HEIC · WEBP</span>
+                  <span className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
+                    {isRtl ? 'حتى 10 صور دفعة واحدة · JPG · PNG · HEIC' : 'Up to 10 photos at once · JPG · PNG · HEIC'}
+                  </span>
                   <input
                     type="file"
                     multiple

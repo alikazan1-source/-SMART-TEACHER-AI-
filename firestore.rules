@@ -38,6 +38,21 @@ service cloud.firestore {
       );
     }
 
+    function isActiveTeacher() {
+      return isVerified() && (
+        !exists(/databases/$(database)/documents/users/$(request.auth.uid)) ||
+        !('accountStatus' in get(/databases/$(database)/documents/users/$(request.auth.uid)).data) ||
+        get(/databases/$(database)/documents/users/$(request.auth.uid)).data.accountStatus != 'suspended'
+      );
+    }
+
+    function isNonBlankString(val, minLen, maxLen) {
+      return val is string
+        && val.size() >= minLen
+        && val.size() <= maxLen
+        && val.matches('.*\\S.*');
+    }
+
     function isOptionalString(data, key, maxLen) {
       return !(key in data) || (data[key] is string && data[key].size() <= maxLen);
     }
@@ -439,10 +454,18 @@ service cloud.firestore {
       && data.category in ['app_update', 'private_message', 'announcement']
       && data.audienceType in ['all', 'selected']
       && data.recipientUids is list && data.recipientUids.size() <= 50
-      && (data.recipientUids.size() == 0 || (data.recipientUids[0] is string && isValidId(data.recipientUids[0])))
+      && (
+        (data.audienceType == 'all' && data.recipientUids.size() == 0) ||
+        (
+          data.audienceType == 'selected'
+          && data.recipientUids.size() >= 1
+          && data.recipientUids[0] is string
+          && isValidId(data.recipientUids[0])
+        )
+      )
       && data.recipientCount is number && data.recipientCount >= 1 && data.recipientCount <= 5000
-      && data.subject is string && data.subject.size() >= 1 && data.subject.size() <= 180
-      && data.body is string && data.body.size() >= 1 && data.body.size() <= 4000
+      && isNonBlankString(data.subject, 1, 180)
+      && isNonBlankString(data.body, 1, 4000)
       && data.showInApp is bool
       && data.emailDeliveryMode in ['smtp', 'resend', 'in_app_only', 'partial']
       && data.emailSentCount is number && data.emailSentCount >= 0 && data.emailSentCount <= 5000
@@ -461,13 +484,13 @@ service cloud.firestore {
       ])
       && data.id is string && data.id == messageId && isValidId(data.id)
       && data.senderUid is string && isValidId(data.senderUid)
-      && data.senderName is string && data.senderName.size() >= 1 && data.senderName.size() <= 120
+      && isNonBlankString(data.senderName, 1, 120)
       && isOptionalString(data, 'senderSchool', 160)
       && data.senderRole in ['teacher', 'admin']
       && data.visibility == 'teachers'
       && data.topic in ['general', 'curriculum', 'activity_idea', 'announcement']
-      && data.subject is string && data.subject.size() >= 1 && data.subject.size() <= 180
-      && data.body is string && data.body.size() >= 1 && data.body.size() <= 3000
+      && isNonBlankString(data.subject, 1, 180)
+      && isNonBlankString(data.body, 1, 3000)
       && data.pinned is bool
       && data.createdAt is timestamp;
     }
@@ -646,6 +669,48 @@ service cloud.firestore {
       && data.createdAt is timestamp;
     }
 
+    function isValidApprovedCurriculumItem(data, itemId) {
+      return data.keys().hasAll([
+        'id', 'sourceProjectId', 'approvedByUid', 'approvedByName', 'authorName',
+        'approvalStatus', 'visibility', 'title', 'subject',
+        'durationMinutes', 'language', 'slidesCount', 'questionsCount',
+        'createdAt', 'updatedAt'
+      ])
+      && data.keys().hasOnly([
+        'id', 'sourceProjectId', 'approvedByUid', 'approvedByName', 'authorName',
+        'schoolName', 'approvalStatus', 'visibility', 'supervisorNotes',
+        'title', 'subject', 'stage', 'grade', 'semester',
+        'durationMinutes', 'language', 'summary', 'slidesCount', 'questionsCount',
+        'lessonPlan', 'presentation', 'interactiveLesson', 'questionBank',
+        'createdAt', 'updatedAt'
+      ])
+      && data.id is string && data.id == itemId && isValidId(data.id)
+      && data.sourceProjectId is string && isValidId(data.sourceProjectId)
+      && data.approvedByUid is string && isValidId(data.approvedByUid)
+      && data.approvedByName is string && data.approvedByName.size() >= 1 && data.approvedByName.size() <= 120
+      && data.authorName is string && data.authorName.size() >= 1 && data.authorName.size() <= 120
+      && isOptionalString(data, 'schoolName', 160)
+      && data.approvalStatus in ['approved', 'archived']
+      && data.visibility == 'teachers'
+      && isOptionalString(data, 'supervisorNotes', 400)
+      && data.title is string && data.title.size() >= 1 && data.title.size() <= 200
+      && data.subject is string && data.subject.size() >= 1 && data.subject.size() <= 120
+      && isOptionalString(data, 'stage', 100)
+      && isOptionalString(data, 'grade', 100)
+      && isOptionalString(data, 'semester', 80)
+      && data.durationMinutes is number && data.durationMinutes >= 10 && data.durationMinutes <= 240
+      && data.language in ['ar', 'en']
+      && isOptionalString(data, 'summary', 800)
+      && data.slidesCount is number && data.slidesCount >= 0 && data.slidesCount <= 60
+      && data.questionsCount is number && data.questionsCount >= 0 && data.questionsCount <= 200
+      && isOptionalMap(data, 'lessonPlan')
+      && isOptionalMap(data, 'presentation')
+      && isOptionalMap(data, 'interactiveLesson')
+      && isOptionalListBounded(data, 'questionBank', 40)
+      && data.createdAt is timestamp
+      && data.updatedAt is timestamp;
+    }
+
     // --- Collection Rules ---
 
     // Admins registry: verified admins can read/manage co-admins; users can check own admin status
@@ -660,15 +725,15 @@ service cloud.firestore {
       allow delete: if isAdmin() && isValidId(adminId) && request.auth.uid != adminId;
     }
 
-    // Official Teacher Directory (Name, Email, Teacher File Number) — Admin full control; teacher can read ONLY own email record
+    // Official Teacher Directory (Name, Email, Teacher File Number) — Admin full control; verified teacher can read ONLY own email record
     match /teacherDirectory/{recordId} {
-      allow get: if isSignedIn()
+      allow get: if isVerified()
         && isValidId(recordId)
         && (
           isAdmin() ||
           (request.auth.token.email != null && existing().emailLower == request.auth.token.email.lower())
         );
-      allow list: if isSignedIn()
+      allow list: if isVerified()
         && (
           isAdmin() ||
           (request.auth.token.email != null && resource.data.emailLower == request.auth.token.email.lower())
@@ -779,13 +844,21 @@ service cloud.firestore {
             && incoming().role == existing().role
             && incoming().planTier == existing().planTier
             && (
+              (!('accountStatus' in incoming()) && !('accountStatus' in existing())) ||
+              (('accountStatus' in incoming()) && ('accountStatus' in existing()) && incoming().accountStatus == existing().accountStatus)
+            )
+            && (
               incoming().diff(existing()).affectedKeys().hasOnly([
                 'displayName', 'fileNumber', 'schoolName', 'schoolLogoDataUrl', 'specialty', 'preferredLanguage',
                 'defaultDuration', 'appearance', 'onboardingCompleted', 'customPublicUrl', 'updatedAt'
               ]) ||
-              incoming().diff(existing()).affectedKeys().hasOnly([
-                'aiGenerationsCount', 'updatedAt'
-              ])
+              (
+                incoming().diff(existing()).affectedKeys().hasOnly([
+                  'aiGenerationsCount', 'updatedAt'
+                ])
+                && incoming().aiGenerationsCount >= existing().aiGenerationsCount
+                && incoming().aiGenerationsCount <= existing().aiGenerationsCount + 1
+              )
             )
           )
         );
@@ -942,18 +1015,27 @@ service cloud.firestore {
           && isValidTeacherDailyAiQuota(incoming(), userId, dateKey)
           && incoming().ownerId == existing().ownerId
           && incoming().dateKey == existing().dateKey
+          && incoming().lessonsUsed + 1 >= existing().lessonsUsed
+          && incoming().opsUsed + 1 >= existing().opsUsed
           && incoming().diff(existing()).affectedKeys().hasOnly(['lessonsUsed', 'opsUsed', 'updatedAtIso']);
         allow delete: if false;
       }
     }
 
-    // One-time verified colleague referral attribution (non-PII; redeemer creates once, referrer/admin can list by referrerCode)
+    function ownReferralCode() {
+      return request.auth != null
+        && request.auth.uid.replace('[^a-zA-Z0-9]', '').size() >= 6
+        ? 'ST-' + request.auth.uid.replace('[^a-zA-Z0-9]', '').upper()[0:6]
+        : '';
+    }
+
+    // One-time verified colleague referral attribution (non-PII; redeemer creates once, referrer/admin can list own code only)
     match /referralRedemptions/{redeemerUid} {
       allow get: if isSignedIn() && isValidId(redeemerUid) && (request.auth.uid == redeemerUid || isAdmin());
       allow list: if isVerified() && (
         isAdmin() ||
         resource.data.redeemerUid == request.auth.uid ||
-        resource.data.referrerCode is string
+        (ownReferralCode() != '' && resource.data.referrerCode == ownReferralCode())
       );
       allow create: if isVerified()
         && isValidId(redeemerUid)
@@ -981,7 +1063,8 @@ service cloud.firestore {
         && isValidLessonProject(incoming(), projectId)
         && incoming().ownerId == request.auth.uid
         && incoming().createdAt == request.time
-        && incoming().updatedAt == request.time;
+        && incoming().updatedAt == request.time
+        && (isAdmin() || isActiveTeacher());
       allow update: if isVerified()
         && isValidId(projectId)
         && isValidLessonProject(incoming(), projectId)
@@ -989,6 +1072,7 @@ service cloud.firestore {
         && incoming().ownerId == existing().ownerId
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
+        && (isAdmin() || isActiveTeacher())
         && (
           isAdmin() ||
           (
@@ -1065,7 +1149,9 @@ service cloud.firestore {
             )
           )
         );
-      allow delete: if isVerified() && isValidId(projectId) && (existing().ownerId == request.auth.uid || isAdmin());
+      allow delete: if isVerified()
+        && isValidId(projectId)
+        && (isAdmin() || (isActiveTeacher() && existing().ownerId == request.auth.uid));
 
       // Revisions subcollection: Master Gate verifies parent project ownership
       match /revisions/{revisionId} {
@@ -1147,6 +1233,7 @@ service cloud.firestore {
           && isValidProjectPresence(incoming(), projectId, memberUid)
           && incoming().updatedAt == request.time
           && exists(/databases/$(database)/documents/projects/$(projectId))
+          && incoming().isOwner == (get(/databases/$(database)/documents/projects/$(projectId)).data.ownerId == request.auth.uid)
           && (
             get(/databases/$(database)/documents/projects/$(projectId)).data.ownerId == request.auth.uid ||
             isProjectCollaborator(get(/databases/$(database)/documents/projects/$(projectId)).data)
@@ -1161,6 +1248,7 @@ service cloud.firestore {
           && incoming().updatedAt == request.time
           && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'activeTab', 'isOwner', 'updatedAt'])
           && exists(/databases/$(database)/documents/projects/$(projectId))
+          && incoming().isOwner == (get(/databases/$(database)/documents/projects/$(projectId)).data.ownerId == request.auth.uid)
           && (
             get(/databases/$(database)/documents/projects/$(projectId)).data.ownerId == request.auth.uid ||
             isProjectCollaborator(get(/databases/$(database)/documents/projects/$(projectId)).data)
@@ -1315,13 +1403,14 @@ service cloud.firestore {
       }
     }
 
-    // Admin-sent platform updates & private messages to participating teachers (zero recipient PII; admin create/delete; targeted teacher reads)
+    // Admin-sent platform updates & private messages to participating teachers (zero recipient PII; admin create/delete; verified active targeted teacher reads)
     match /teacherMessages/{messageId} {
-      allow get: if isSignedIn()
+      allow get: if isVerified()
         && isValidId(messageId)
         && (
           isAdmin() ||
           (
+            isActiveTeacher() &&
             resource.data.showInApp == true &&
             (
               resource.data.audienceType == 'all' ||
@@ -1329,10 +1418,11 @@ service cloud.firestore {
             )
           )
         );
-      allow list: if isSignedIn()
+      allow list: if isVerified()
         && (
           isAdmin() ||
           (
+            isActiveTeacher() &&
             resource.data.showInApp == true &&
             (
               resource.data.audienceType == 'all' ||
@@ -1348,13 +1438,13 @@ service cloud.firestore {
       allow delete: if isAdmin() && isValidId(messageId);
     }
 
-    // In-app group messages shared among verified participating teachers & admins (zero PII; verified create, author/admin delete, admin-only pin)
+    // In-app group messages shared among verified active participating teachers & admins (zero PII; active verified create, author/admin delete, admin-only pin)
     match /groupMessages/{messageId} {
-      allow get: if isSignedIn()
+      allow get: if isVerified()
         && isValidId(messageId)
-        && (isAdmin() || resource.data.visibility == 'teachers');
-      allow list: if isSignedIn()
-        && (isAdmin() || resource.data.visibility == 'teachers');
+        && (isAdmin() || (isActiveTeacher() && resource.data.visibility == 'teachers'));
+      allow list: if isVerified()
+        && (isAdmin() || (isActiveTeacher() && resource.data.visibility == 'teachers'));
       allow create: if isVerified()
         && isValidId(messageId)
         && isValidGroupMessage(incoming(), messageId)
@@ -1362,18 +1452,20 @@ service cloud.firestore {
         && incoming().createdAt == request.time
         && (
           isAdmin() ||
-          (incoming().senderRole == 'teacher' && incoming().pinned == false)
+          (isActiveTeacher() && incoming().senderRole == 'teacher' && incoming().pinned == false)
         );
       allow update: if isAdmin()
         && isValidId(messageId)
         && isValidGroupMessage(incoming(), messageId)
         && incoming().id == existing().id
         && incoming().senderUid == existing().senderUid
+        && incoming().senderRole == existing().senderRole
+        && incoming().visibility == existing().visibility
         && incoming().createdAt == existing().createdAt
         && incoming().diff(existing()).affectedKeys().hasOnly(['pinned']);
       allow delete: if isVerified()
         && isValidId(messageId)
-        && (existing().senderUid == request.auth.uid || isAdmin());
+        && (isAdmin() || (isActiveTeacher() && existing().senderUid == request.auth.uid));
     }
 
     // Real-time online presence per signed-in user (strictly PII-isolated: owner or verified admin only)
@@ -1419,7 +1511,8 @@ service cloud.firestore {
         && exists(/databases/$(database)/documents/projects/$(projectId))
         && (
           isAdmin() ||
-          (incoming().ownerId == request.auth.uid
+          (isActiveTeacher()
+            && incoming().ownerId == request.auth.uid
             && get(/databases/$(database)/documents/projects/$(projectId)).data.ownerId == request.auth.uid)
         );
       allow update: if isVerified()
@@ -1433,7 +1526,8 @@ service cloud.firestore {
         && (
           isAdmin() ||
           (
-            existing().ownerId == request.auth.uid
+            isActiveTeacher()
+            && existing().ownerId == request.auth.uid
             && incoming().diff(existing()).affectedKeys().hasOnly([
               'authorName', 'schoolName', 'title', 'subject', 'stage', 'grade', 'semester',
               'durationMinutes', 'language', 'slidesCount', 'questionsCount',
@@ -1445,7 +1539,7 @@ service cloud.firestore {
         );
       allow delete: if isVerified()
         && isValidId(projectId)
-        && (existing().ownerId == request.auth.uid || isAdmin());
+        && (isAdmin() || (isActiveTeacher() && existing().ownerId == request.auth.uid));
     }
 
     // On-demand full sanitized preview payloads for community showcase lessons (single-doc get only; list strictly forbidden)
@@ -1462,7 +1556,8 @@ service cloud.firestore {
         && exists(/databases/$(database)/documents/projects/$(projectId))
         && (
           isAdmin() ||
-          (incoming().ownerId == request.auth.uid
+          (isActiveTeacher()
+            && incoming().ownerId == request.auth.uid
             && get(/databases/$(database)/documents/projects/$(projectId)).data.ownerId == request.auth.uid)
         );
       allow update: if isVerified()
@@ -1476,7 +1571,8 @@ service cloud.firestore {
         && (
           isAdmin() ||
           (
-            existing().ownerId == request.auth.uid
+            isActiveTeacher()
+            && existing().ownerId == request.auth.uid
             && incoming().diff(existing()).affectedKeys().hasOnly([
               'authorName', 'schoolName', 'title', 'subject', 'stage', 'grade', 'semester',
               'durationMinutes', 'language', 'slidesCount', 'questionsCount',
@@ -1488,7 +1584,37 @@ service cloud.firestore {
         );
       allow delete: if isVerified()
         && isValidId(projectId)
-        && (existing().ownerId == request.auth.uid || isAdmin());
+        && (isAdmin() || (isActiveTeacher() && existing().ownerId == request.auth.uid));
+    }
+
+    // Supervisor-approved institutional curriculum library (non-PII; verified teachers read approved items, admins manage)
+    match /approvedCurriculum/{itemId} {
+      allow get: if isSignedIn()
+        && isValidId(itemId)
+        && (isAdmin() || (resource.data.visibility == 'teachers' && resource.data.approvalStatus == 'approved'));
+      allow list: if isSignedIn()
+        && (isAdmin() || (resource.data.visibility == 'teachers' && resource.data.approvalStatus == 'approved'));
+      allow create: if isAdmin()
+        && isValidId(itemId)
+        && isValidApprovedCurriculumItem(incoming(), itemId)
+        && incoming().approvedByUid == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isAdmin()
+        && isValidId(itemId)
+        && isValidApprovedCurriculumItem(incoming(), itemId)
+        && incoming().id == existing().id
+        && incoming().sourceProjectId == existing().sourceProjectId
+        && incoming().approvedByUid == existing().approvedByUid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'approvedByName', 'authorName', 'schoolName', 'approvalStatus',
+          'supervisorNotes', 'title', 'subject', 'stage', 'grade', 'semester',
+          'durationMinutes', 'language', 'summary', 'slidesCount', 'questionsCount',
+          'lessonPlan', 'presentation', 'interactiveLesson', 'questionBank', 'updatedAt'
+        ]);
+      allow delete: if isAdmin() && isValidId(itemId);
     }
   }
 }

@@ -48,7 +48,7 @@ interface SmartLessonFoldersBarProps {
   onDismissNotice?: () => void;
 }
 
-export const SmartLessonFoldersBar: React.FC<SmartLessonFoldersBarProps> = ({
+export const SmartLessonFoldersBar: React.FC<SmartLessonFoldersBarProps> = React.memo(({
   lang,
   folders,
   projects,
@@ -555,4 +555,6 @@ export const SmartLessonFoldersBar: React.FC<SmartLessonFoldersBarProps> = ({
       )}
     </div>
   );
-};
+});
+
+SmartLessonFoldersBar.displayName = 'SmartLessonFoldersBar';

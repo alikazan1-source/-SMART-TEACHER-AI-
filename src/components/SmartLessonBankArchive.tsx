@@ -634,7 +634,7 @@ export const SmartLessonBankArchive: React.FC<SmartLessonBankArchiveProps> = ({
               return (
                 <div
                   key={item.id}
-                  className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 flex flex-col justify-between gap-3 hover:border-[#C6A253]/70 transition-colors"
+                  className="lesson-library-card bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 flex flex-col justify-between gap-3 hover:border-[#C6A253]/80"
                 >
                   <div className="space-y-2">
                     <div className="flex flex-wrap items-center justify-between gap-2">

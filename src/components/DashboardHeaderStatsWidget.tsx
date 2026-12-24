@@ -76,7 +76,7 @@ export const DashboardHeaderStatsWidget: React.FC<DashboardHeaderStatsWidgetProp
             type="button"
             onClick={() => onNavigate?.(item.id)}
             title={item.title}
-            className="flex flex-col sm:flex-row items-center justify-center gap-1 sm:gap-2 px-2 py-2.5 min-h-[48px] text-center hover:bg-slate-50 dark:hover:bg-slate-800/70 transition-colors"
+            className="flex flex-col sm:flex-row items-center justify-center gap-1 sm:gap-2 px-2 py-3 sm:py-2.5 min-h-[56px] sm:min-h-[48px] text-center hover:bg-slate-50 dark:hover:bg-slate-800/70 active:bg-slate-100 dark:active:bg-slate-800 active:scale-[0.98] transition-all touch-manipulation cursor-pointer"
           >
             <div className="inline-flex items-center gap-1.5">
               {item.icon}

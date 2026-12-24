@@ -81,6 +81,12 @@ import {
 import { SlideChartPreview, SlideIconBadgePreview, SlideIllustrationPreview } from './SlideVisualPreview';
 import { SlideAssetLibraryModal, type SlideAssetLibraryTab } from './SlideAssetLibraryModal';
 import { PresentationQualityModal } from './PresentationQualityModal';
+import { PptxExportPaletteModal } from './PptxExportPaletteModal';
+import {
+  applyPaletteToProjectForPptx,
+  extractCurrentDeckColors,
+  type PptxPaletteColors,
+} from '../data/pptxPaletteArchetypes';
 import { IslamicReferenceDrawer } from './IslamicReferenceDrawer';
 import { PresentationTemplatePicker, TemplateMiniSlidePreview } from './PresentationTemplatePicker';
 import { auditPresentationBeforeExport } from '../services/presentationQualityAudit';
@@ -240,6 +246,7 @@ export const DesignStudioAndDeck: React.FC<DesignStudioAndDeckProps> = ({
   const [assetLibraryTab, setAssetLibraryTab] = useState<SlideAssetLibraryTab>('web_photos');
   const [enrichingExternalMedia, setEnrichingExternalMedia] = useState(false);
   const [qualityModalOpen, setQualityModalOpen] = useState(false);
+  const [pptxPaletteModalOpen, setPptxPaletteModalOpen] = useState(false);
   const [templateGalleryOpen, setTemplateGalleryOpen] = useState(false);
   const [stripPreviewSlide, setStripPreviewSlide] = useState<'cover' | 'content'>('cover');
   const [refDrawerOpen, setRefDrawerOpen] = useState(false);
@@ -962,24 +969,33 @@ export const DesignStudioAndDeck: React.FC<DesignStudioAndDeckProps> = ({
     }
   };
 
-  const handleDownloadPptx = async () => {
+  const handleDownloadPptx = async (paletteOverride?: PptxPaletteColors, saveToDeck?: boolean) => {
     setExportingPptx(true);
     setStatusMsg('');
     try {
-      const exportProject: LessonProject = {
-        ...project,
-        designConfig: {
-          ...project.designConfig,
-          schoolLogoDataUrl: schoolLogoUrl || project.designConfig.schoolLogoDataUrl,
-          schoolNameOverride: project.designConfig.schoolNameOverride || schoolName,
-          teacherNameOverride: project.designConfig.teacherNameOverride || teacherName,
-        },
-      };
+      const chosenPalette = paletteOverride || extractCurrentDeckColors(project.designConfig);
+      if (paletteOverride && saveToDeck) {
+        updateDesign(
+          {
+            primaryColor: chosenPalette.primaryColor,
+            accentColor: chosenPalette.accentColor,
+            backgroundColor: chosenPalette.backgroundColor,
+            textColor: chosenPalette.textColor,
+          },
+          isRtl ? 'تحديث لوحة ألوان العرض قبل تصدير PowerPoint' : 'Updated slide palette before PPTX export'
+        );
+      }
+      const exportProject = applyPaletteToProjectForPptx(project, chosenPalette, {
+        schoolLogoDataUrl: schoolLogoUrl || project.designConfig.schoolLogoDataUrl,
+        schoolNameOverride: project.designConfig.schoolNameOverride || schoolName,
+        teacherNameOverride: project.designConfig.teacherNameOverride || teacherName,
+      });
       await apiDownloadPptx(exportProject);
+      setPptxPaletteModalOpen(false);
       setStatusMsg(
         isRtl
-          ? 'تم إنشاء وتنزيل عرض PowerPoint الاحترافي (PPTX) مع القوالب الرئيسية، الإنفوغرافيك القابل للتحرير، والانتقالات الأصلية.'
-          : 'Professional PowerPoint (.pptx) downloaded with Slide Masters, native infographics, and slide transitions.'
+          ? 'تم إنشاء وتنزيل عرض PowerPoint الاحترافي (PPTX) بلوحة الألوان المختارة مع القوالب الرئيسية والانتقالات الأصلية.'
+          : 'Professional PowerPoint (.pptx) downloaded with your chosen color palette, Slide Masters, and slide transitions.'
       );
     } catch (err) {
       setStatusMsg(err instanceof Error ? err.message : isRtl ? 'تعذر التصدير.' : 'PPTX export failed.');
@@ -1224,7 +1240,7 @@ export const DesignStudioAndDeck: React.FC<DesignStudioAndDeckProps> = ({
           <button
             type="button"
             disabled={exportingPptx}
-            onClick={handleDownloadPptx}
+            onClick={() => setPptxPaletteModalOpen(true)}
             className="flex items-center gap-2 px-4 py-2 rounded-lg bg-[#0B1F3A] text-white text-xs font-bold hover:bg-[#132C4E] transition-colors disabled:opacity-60 whitespace-nowrap"
           >
             {exportingPptx ? (
@@ -4128,7 +4144,7 @@ export const DesignStudioAndDeck: React.FC<DesignStudioAndDeckProps> = ({
               <button
                 type="button"
                 disabled={exportingPptx}
-                onClick={handleDownloadPptx}
+                onClick={() => setPptxPaletteModalOpen(true)}
                 className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white/10 hover:bg-white/20 text-xs font-semibold text-white disabled:opacity-50"
               >
                 <Download className="w-3.5 h-3.5 text-[#D8BA75]" />
@@ -4712,9 +4728,21 @@ export const DesignStudioAndDeck: React.FC<DesignStudioAndDeckProps> = ({
           setRightPanel('edit');
         }}
         onAutoEnrichMedia={handleAutoEnrichDeckExternal}
-        onProceedExport={async () => {
+        onProceedExport={async (paletteOverride, saveToDeck) => {
           setQualityModalOpen(false);
-          await handleDownloadPptx();
+          await handleDownloadPptx(paletteOverride, saveToDeck);
+        }}
+      />
+
+      {/* Pre-Export Color Palette Archetype Selector Modal */}
+      <PptxExportPaletteModal
+        open={pptxPaletteModalOpen}
+        project={project}
+        isRtl={isRtl}
+        exporting={exportingPptx}
+        onClose={() => setPptxPaletteModalOpen(false)}
+        onConfirmExport={async (palette, saveToDeck) => {
+          await handleDownloadPptx(palette, saveToDeck);
         }}
       />
 

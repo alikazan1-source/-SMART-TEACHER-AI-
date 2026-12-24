@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useDeferredValue, useMemo, useState, useTransition } from 'react';
 import {
   ArrowLeft,
   ArrowRight,
@@ -6,6 +6,7 @@ import {
   ChevronDown,
   ClipboardList,
   Film,
+  FileSpreadsheet,
   FileText,
   FolderKanban,
   Gamepad2,
@@ -14,6 +15,7 @@ import {
   LayoutList,
   Loader2,
   Network,
+  PieChart,
   Plus,
   Presentation,
   Search,
@@ -28,6 +30,11 @@ import {
   type ExecutedCategoryGroup,
   type ExecutedCategoryId,
 } from '../utils/lessonOutputsHelper';
+import {
+  getAdaptiveCategoryItemLimit,
+  getProjectSearchHaystack,
+  isLowEndOrMobileDevice,
+} from '../utils/libraryPerformance';
 
 export interface ExecutedProjectsHubProps {
   projects: LessonProject[];
@@ -41,6 +48,9 @@ export interface ExecutedProjectsHubProps {
   onPrefetchProject?: (project: LessonProject) => void;
   onOpenProject: (project: LessonProject, tab?: WorkspaceTab) => void;
   onCreateProjectWithOutputs: (outputs?: RequestedLessonOutput[]) => void;
+  onOpenAnalytics?: () => void;
+  onExportExcel?: (projects: LessonProject[], filterLabel?: string) => void;
+  exportingExcel?: boolean;
   allLessonsSection?: React.ReactNode;
 }
 
@@ -123,14 +133,23 @@ export const ExecutedProjectsHub: React.FC<ExecutedProjectsHubProps> = ({
   onPrefetchProject,
   onOpenProject,
   onCreateProjectWithOutputs,
+  onOpenAnalytics,
+  onExportExcel,
+  exportingExcel = false,
   allLessonsSection,
 }) => {
   const isRtl = lang === 'ar';
-  const [viewMode, setViewMode] = useState<'all' | 'lessons' | 'categories'>('all');
+  const defaultCategoryLimit = useMemo(() => getAdaptiveCategoryItemLimit(), []);
+  const [viewMode, setViewMode] = useState<'all' | 'lessons' | 'categories'>(() =>
+    allLessonsSection && isLowEndOrMobileDevice() ? 'lessons' : 'all'
+  );
   const [searchQuery, setSearchQuery] = useState('');
+  const deferredSearchQuery = useDeferredValue(searchQuery);
+  const [, startViewTransition] = useTransition();
   const [subjectFilter, setSubjectFilter] = useState<string>('all');
   const [selectedCategory, setSelectedCategory] = useState<'all' | ExecutedCategoryId>('all');
   const [hideEmptyCategories, setHideEmptyCategories] = useState(false);
+  const [categoryLimits, setCategoryLimits] = useState<Partial<Record<ExecutedCategoryId, number>>>({});
 
   const combinedProjects = useMemo(() => {
     const map = new Map<string, LessonProject>();
@@ -160,20 +179,15 @@ export const ExecutedProjectsHub: React.FC<ExecutedProjectsHubProps> = ({
   }, [activeProjects, isRtl]);
 
   const filteredProjects = useMemo(() => {
-    const q = searchQuery.trim().toLowerCase();
+    const q = deferredSearchQuery.trim().toLowerCase();
     return activeProjects.filter((p) => {
       if (subjectFilter !== 'all' && (p.subject || '').trim() !== subjectFilter) {
         return false;
       }
       if (!q) return true;
-      return (
-        (p.title || '').toLowerCase().includes(q) ||
-        (p.subject || '').toLowerCase().includes(q) ||
-        (p.grade || '').toLowerCase().includes(q) ||
-        (p.stage || '').toLowerCase().includes(q)
-      );
+      return getProjectSearchHaystack(p).includes(q);
     });
-  }, [activeProjects, searchQuery, subjectFilter]);
+  }, [activeProjects, deferredSearchQuery, subjectFilter]);
 
   const allCategories = useMemo(
     () => categorizeExecutedProjects(filteredProjects, lang),
@@ -221,14 +235,60 @@ export const ExecutedProjectsHub: React.FC<ExecutedProjectsHubProps> = ({
             </div>
           </div>
 
-          <button
-            type="button"
-            onClick={() => onCreateProjectWithOutputs(undefined)}
-            className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-[#0B1F3A] text-white text-xs sm:text-sm font-extrabold hover:bg-[#132E52] transition-colors whitespace-nowrap shadow-xs shrink-0 cursor-pointer"
-          >
-            <Plus className="w-4 h-4 text-[#D8BA75]" />
-            <span>{isRtl ? 'مشروع جديد من PDF أو صور' : 'New Project (PDF / Images)'}</span>
-          </button>
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            {onExportExcel && (
+              <button
+                type="button"
+                disabled={filteredProjects.length === 0 || exportingExcel}
+                onClick={() => {
+                  const activeFilters: string[] = [];
+                  if (subjectFilter !== 'all') activeFilters.push(subjectFilter);
+                  if (searchQuery.trim()) activeFilters.push(`"${searchQuery.trim()}"`);
+                  const label =
+                    activeFilters.length > 0
+                      ? isRtl
+                        ? `قائمة مفلترة: ${activeFilters.join(' • ')}`
+                        : `Filtered list: ${activeFilters.join(' • ')}`
+                      : undefined;
+                  onExportExcel(filteredProjects, label);
+                }}
+                className="inline-flex items-center gap-2 px-3.5 py-2.5 rounded-xl border border-emerald-300 dark:border-emerald-700/80 bg-[#EDF7F0] dark:bg-emerald-950/40 text-[#14532D] dark:text-emerald-300 text-xs sm:text-sm font-extrabold hover:bg-emerald-100 dark:hover:bg-emerald-900/50 transition-colors whitespace-nowrap cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed"
+              >
+                {exportingExcel ? (
+                  <Loader2 className="w-4 h-4 animate-spin" />
+                ) : (
+                  <FileSpreadsheet className="w-4 h-4 text-emerald-700 dark:text-emerald-400" />
+                )}
+                <span>
+                  {exportingExcel
+                    ? isRtl
+                      ? 'جارٍ التصدير...'
+                      : 'Exporting...'
+                    : isRtl
+                    ? `تصدير Excel (${filteredProjects.length})`
+                    : `Export Excel (${filteredProjects.length})`}
+                </span>
+              </button>
+            )}
+            {onOpenAnalytics && (
+              <button
+                type="button"
+                onClick={onOpenAnalytics}
+                className="inline-flex items-center gap-2 px-3.5 py-2.5 rounded-xl border border-[#C6A253]/70 bg-[#FAF5E8]/80 dark:bg-slate-800 text-[#0B1F3A] dark:text-[#E5C67E] text-xs sm:text-sm font-extrabold hover:border-[#9E782B] hover:bg-[#FAF5E8] dark:hover:bg-slate-700 transition-colors whitespace-nowrap cursor-pointer"
+              >
+                <PieChart className="w-4 h-4 text-[#9E782B] dark:text-[#D8BA75]" />
+                <span>{isRtl ? 'التحليلات التفصيلية' : 'Detailed Analytics'}</span>
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => onCreateProjectWithOutputs(undefined)}
+              className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-[#0B1F3A] text-white text-xs sm:text-sm font-extrabold hover:bg-[#132E52] transition-colors whitespace-nowrap shadow-xs shrink-0 cursor-pointer"
+            >
+              <Plus className="w-4 h-4 text-[#D8BA75]" />
+              <span>{isRtl ? 'مشروع جديد من PDF أو صور' : 'New Project (PDF / Images)'}</span>
+            </button>
+          </div>
         </div>
 
         {/* Summary Metrics Row */}
@@ -274,7 +334,7 @@ export const ExecutedProjectsHub: React.FC<ExecutedProjectsHubProps> = ({
           <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-slate-100 dark:border-slate-800">
             <button
               type="button"
-              onClick={() => setViewMode('all')}
+              onClick={() => startViewTransition(() => setViewMode('all'))}
               className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-extrabold transition-colors cursor-pointer ${
                 viewMode === 'all'
                   ? 'bg-[#0B1F3A] text-white shadow-xs'
@@ -286,7 +346,7 @@ export const ExecutedProjectsHub: React.FC<ExecutedProjectsHubProps> = ({
             </button>
             <button
               type="button"
-              onClick={() => setViewMode('lessons')}
+              onClick={() => startViewTransition(() => setViewMode('lessons'))}
               className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-extrabold transition-colors cursor-pointer ${
                 viewMode === 'lessons'
                   ? 'bg-[#0B1F3A] text-white shadow-xs'
@@ -298,7 +358,7 @@ export const ExecutedProjectsHub: React.FC<ExecutedProjectsHubProps> = ({
             </button>
             <button
               type="button"
-              onClick={() => setViewMode('categories')}
+              onClick={() => startViewTransition(() => setViewMode('categories'))}
               className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-extrabold transition-colors cursor-pointer ${
                 viewMode === 'categories'
                   ? 'bg-[#0B1F3A] text-white shadow-xs'
@@ -541,78 +601,124 @@ export const ExecutedProjectsHub: React.FC<ExecutedProjectsHubProps> = ({
                     </button>
                   </div>
                 ) : (
-                  <div className="p-5 sm:p-6 grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-3.5">
-                    {group.items.map(({ project, metric, preview }) => {
-                      const updatedLabel = formatShortDate(
-                        project.updatedAt || project.createdAt,
-                        isRtl
-                      );
-                      const isActiveCard = Boolean(activeProjectId && activeProjectId === project.id);
+                  <>
+                    <div className="p-4 sm:p-6 grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-3.5">
+                      {group.items
+                        .slice(
+                          0,
+                          selectedCategory === group.id
+                            ? categoryLimits[group.id] ?? defaultCategoryLimit * 2
+                            : categoryLimits[group.id] ?? defaultCategoryLimit
+                        )
+                        .map(({ project, metric, preview }) => {
+                          const updatedLabel = formatShortDate(
+                            project.updatedAt || project.createdAt,
+                            isRtl
+                          );
+                          const isActiveCard = Boolean(
+                            activeProjectId && activeProjectId === project.id
+                          );
+                          return (
+                            <article
+                              key={`${group.id}_${project.id}`}
+                              onMouseEnter={() => onPrefetchProject?.(project)}
+                              className={`lesson-library-card group relative overflow-hidden rounded-xl border p-4 flex flex-col justify-between gap-3.5 ${
+                                isActiveCard
+                                  ? 'border-[#C6A253] bg-[#FBF8F0] dark:bg-slate-900 ring-1 ring-[#C6A253]/35'
+                                  : 'border-slate-200/90 dark:border-slate-800 bg-white dark:bg-slate-950/60 hover:border-[#C6A253] dark:hover:border-[#D8BA75]/70 hover:bg-white dark:hover:bg-slate-900'
+                              }`}
+                            >
+                              <span
+                                aria-hidden="true"
+                                className="pointer-events-none absolute inset-x-0 top-0 h-0.5 bg-[var(--brand-accent-strong)] dark:bg-[var(--brand-accent)] scale-x-0 group-hover:scale-x-100 transition-transform duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] origin-center motion-reduce:transition-none"
+                              />
+                              <div className="space-y-2">
+                                <div className="flex items-start justify-between gap-2">
+                                  <h3 className="text-sm font-extrabold text-[#0B1F3A] dark:text-slate-100 leading-snug line-clamp-2">
+                                    {project.title}
+                                  </h3>
+                                  <span className="px-2 py-0.5 rounded-md bg-slate-100 dark:bg-slate-800 text-[11px] font-bold font-mono-num text-[#0B1F3A] dark:text-slate-200 whitespace-nowrap shrink-0">
+                                    {metric}
+                                  </span>
+                                </div>
+
+                                <p className="text-[11px] font-semibold text-slate-500 dark:text-slate-400 truncate">
+                                  {[project.subject, project.grade || project.stage, updatedLabel]
+                                    .filter(Boolean)
+                                    .join(' · ')}
+                                </p>
+
+                                {preview && (
+                                  <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed line-clamp-2 pt-0.5">
+                                    {preview}
+                                  </p>
+                                )}
+                              </div>
+
+                              <div className="pt-2.5 border-t border-slate-100 dark:border-slate-800 flex items-center justify-between gap-2">
+                                <button
+                                  type="button"
+                                  onPointerDown={() => onPrefetchProject?.(project)}
+                                  onFocus={() => onPrefetchProject?.(project)}
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    onOpenProject(project, group.openTab);
+                                  }}
+                                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#0B1F3A] text-white text-xs font-bold hover:bg-[#132E52] active:scale-[0.98] transition-all whitespace-nowrap cursor-pointer"
+                                >
+                                  <span>{openLabel}</span>
+                                  <ArrowIcon className="w-3.5 h-3.5 text-[#D8BA75]" />
+                                </button>
+
+                                <button
+                                  type="button"
+                                  onPointerDown={() => onPrefetchProject?.(project)}
+                                  onFocus={() => onPrefetchProject?.(project)}
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    onOpenProject(project, 'hub');
+                                  }}
+                                  className="text-[11px] font-bold text-slate-600 dark:text-slate-300 hover:text-[#0B1F3A] dark:hover:text-[#D8BA75] active:scale-[0.98] transition-all whitespace-nowrap cursor-pointer"
+                                >
+                                  {isRtl ? 'فتح في مساحة العمل' : 'Open in Workspace'}
+                                </button>
+                              </div>
+                            </article>
+                          );
+                        })}
+                    </div>
+                    {(() => {
+                      const currentCap =
+                        selectedCategory === group.id
+                          ? categoryLimits[group.id] ?? defaultCategoryLimit * 2
+                          : categoryLimits[group.id] ?? defaultCategoryLimit;
+                      const hiddenCount = group.items.length - currentCap;
+                      if (hiddenCount <= 0) return null;
                       return (
-                        <article
-                          key={`${group.id}_${project.id}`}
-                          onMouseEnter={() => onPrefetchProject?.(project)}
-                          className={`group rounded-xl border transition-all p-4 flex flex-col justify-between gap-3.5 ${
-                            isActiveCard
-                              ? 'border-[#C6A253] bg-[#FBF8F0] dark:bg-slate-900 ring-1 ring-[#C6A253]/35'
-                              : 'border-slate-200/90 dark:border-slate-800 bg-white dark:bg-slate-950/60 hover:border-[#C6A253]'
-                          }`}
-                        >
-                          <div className="space-y-2">
-                            <div className="flex items-start justify-between gap-2">
-                              <h3 className="text-sm font-extrabold text-[#0B1F3A] dark:text-slate-100 leading-snug line-clamp-2">
-                                {project.title}
-                              </h3>
-                              <span className="px-2 py-0.5 rounded-md bg-slate-100 dark:bg-slate-800 text-[11px] font-bold font-mono-num text-[#0B1F3A] dark:text-slate-200 whitespace-nowrap shrink-0">
-                                {metric}
-                              </span>
-                            </div>
-
-                            <p className="text-[11px] font-semibold text-slate-500 dark:text-slate-400 truncate">
-                              {[project.subject, project.grade || project.stage, updatedLabel]
-                                .filter(Boolean)
-                                .join(' · ')}
-                            </p>
-
-                            {preview && (
-                              <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed line-clamp-2 pt-0.5">
-                                {preview}
-                              </p>
-                            )}
-                          </div>
-
-                          <div className="pt-2.5 border-t border-slate-100 dark:border-slate-800 flex items-center justify-between gap-2">
-                            <button
-                              type="button"
-                              onPointerDown={() => onPrefetchProject?.(project)}
-                              onFocus={() => onPrefetchProject?.(project)}
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                onOpenProject(project, group.openTab);
-                              }}
-                              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#0B1F3A] text-white text-xs font-bold hover:bg-[#132E52] active:scale-[0.98] transition-all whitespace-nowrap cursor-pointer"
-                            >
-                              <span>{openLabel}</span>
-                              <ArrowIcon className="w-3.5 h-3.5 text-[#D8BA75]" />
-                            </button>
-
-                            <button
-                              type="button"
-                              onPointerDown={() => onPrefetchProject?.(project)}
-                              onFocus={() => onPrefetchProject?.(project)}
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                onOpenProject(project, 'hub');
-                              }}
-                              className="text-[11px] font-bold text-slate-600 dark:text-slate-300 hover:text-[#0B1F3A] dark:hover:text-[#D8BA75] active:scale-[0.98] transition-all whitespace-nowrap cursor-pointer"
-                            >
-                              {isRtl ? 'فتح في مساحة العمل' : 'Open in Workspace'}
-                            </button>
-                          </div>
-                        </article>
+                        <div className="px-5 pb-4 flex justify-center">
+                          <button
+                            type="button"
+                            onClick={() =>
+                              startViewTransition(() =>
+                                setCategoryLimits((prev) => ({
+                                  ...prev,
+                                  [group.id]: currentCap + defaultCategoryLimit * 2,
+                                }))
+                              )
+                            }
+                            className="min-h-[40px] inline-flex items-center gap-1.5 px-4 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-[#F7F9FC] dark:bg-slate-800 text-xs font-bold text-[#0B1F3A] dark:text-slate-100 hover:border-[#C6A253] transition-colors cursor-pointer"
+                          >
+                            <ChevronDown className="w-3.5 h-3.5 text-[#A58032]" />
+                            <span>
+                              {isRtl
+                                ? `عرض المزيد في هذا التصنيف (${hiddenCount} متبقٍ)`
+                                : `Show More in Category (${hiddenCount} remaining)`}
+                            </span>
+                          </button>
+                        </div>
                       );
-                    })}
-                  </div>
+                    })()}
+                  </>
                 )}
               </section>
             );

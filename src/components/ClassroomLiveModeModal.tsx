@@ -1,11 +1,14 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import QRCode from 'qrcode';
 import {
+  Award,
   ChevronLeft,
   ChevronRight,
   Clock,
+  Crosshair,
   Gamepad2,
   Maximize2,
+  Minus,
   Pause,
   Play,
   Plus,
@@ -120,6 +123,28 @@ export const ClassroomLiveModeModal: React.FC<ClassroomLiveModeModalProps> = ({
 
   const [frameIndex, setFrameIndex] = useState(0);
   const [showNotes, setShowNotes] = useState(false);
+
+  // Classroom Focus Mode: Laser Pointer & Live Team Scoreboard
+  const [laserEnabled, setLaserEnabled] = useState(false);
+  const [laserPos, setLaserPos] = useState<{ x: number; y: number; visible: boolean }>({
+    x: 0,
+    y: 0,
+    visible: false,
+  });
+  const [scoreboardOpen, setScoreboardOpen] = useState(false);
+  const [teamScores, setTeamScores] = useState<Array<{ id: string; name: string; score: number }>>(() =>
+    isRtl
+      ? [
+          { id: 't1', name: 'مجموعة النور', score: 0 },
+          { id: 't2', name: 'مجموعة المعرفة', score: 0 },
+          { id: 't3', name: 'مجموعة الريادة', score: 0 },
+        ]
+      : [
+          { id: 't1', name: 'Team A', score: 0 },
+          { id: 't2', name: 'Team B', score: 0 },
+          { id: 't3', name: 'Team C', score: 0 },
+        ]
+  );
 
   // Class Countdown Timer
   const defaultSeconds = Math.max(5, Math.min(180, project.durationMinutes || 35)) * 60;
@@ -472,6 +497,34 @@ export const ClassroomLiveModeModal: React.FC<ClassroomLiveModeModalProps> = ({
             <span className="hidden sm:inline">{isRtl ? 'اختيار طالب' : 'Pick Student'}</span>
           </button>
 
+          <button
+            type="button"
+            onClick={() => setLaserEnabled((v) => !v)}
+            className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-lg text-xs font-bold transition-colors whitespace-nowrap ${
+              laserEnabled
+                ? 'bg-rose-600 text-white'
+                : 'bg-white/10 hover:bg-white/20 text-white'
+            }`}
+            title={isRtl ? 'مؤشّر تركيز ليزري على الشريحة' : 'Laser Focus Pointer'}
+          >
+            <Crosshair className="w-4 h-4" />
+            <span className="hidden md:inline">{isRtl ? 'مؤشّر ليزر' : 'Laser'}</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setScoreboardOpen((v) => !v)}
+            className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-lg text-xs font-bold transition-colors whitespace-nowrap ${
+              scoreboardOpen
+                ? 'bg-[#C6A253] text-[#0B1F3A]'
+                : 'bg-white/10 hover:bg-white/20 text-white'
+            }`}
+            title={isRtl ? 'لوحة نقاط الفرق الصفية' : 'Live Team Scoreboard'}
+          >
+            <Award className="w-4 h-4" />
+            <span className="hidden md:inline">{isRtl ? 'نقاط الفرق' : 'Scores'}</span>
+          </button>
+
           {hasCompetition && (
             <button
               type="button"
@@ -511,10 +564,85 @@ export const ClassroomLiveModeModal: React.FC<ClassroomLiveModeModalProps> = ({
         </div>
       </header>
 
+      {/* Optional Interactive Live Team Scoreboard Strip */}
+      {scoreboardOpen && (
+        <div className="px-4 sm:px-6 py-2.5 bg-[#0B1F3A] border-b border-white/10 flex flex-wrap items-center justify-center gap-3">
+          {teamScores.map((team) => (
+            <div
+              key={team.id}
+              className="inline-flex items-center gap-2 rounded-xl bg-white/10 border border-white/15 px-3 py-1.5 text-white"
+            >
+              <span className="text-xs font-bold text-[#E5C87B]">{team.name}</span>
+              <button
+                type="button"
+                onClick={() =>
+                  setTeamScores((prev) =>
+                    prev.map((t) =>
+                      t.id === team.id ? { ...t, score: Math.max(0, t.score - 1) } : t
+                    )
+                  )
+                }
+                className="w-6 h-6 rounded-md bg-white/10 hover:bg-white/25 inline-flex items-center justify-center"
+                aria-label="Decrease score"
+              >
+                <Minus className="w-3.5 h-3.5" />
+              </button>
+              <span className="min-w-[28px] text-center text-sm font-black font-mono-num tabular-nums">
+                {team.score}
+              </span>
+              <button
+                type="button"
+                onClick={() =>
+                  setTeamScores((prev) =>
+                    prev.map((t) => (t.id === team.id ? { ...t, score: t.score + 1 } : t))
+                  )
+                }
+                className="w-6 h-6 rounded-md bg-[#C6A253] text-[#0B1F3A] hover:bg-[#E5C87B] inline-flex items-center justify-center"
+                aria-label="Increase score"
+              >
+                <Plus className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          ))}
+          <button
+            type="button"
+            onClick={() =>
+              setTeamScores((prev) => prev.map((t) => ({ ...t, score: 0 })))
+            }
+            className="text-[11px] font-bold text-slate-300 hover:text-white px-2.5 py-1.5 rounded-lg bg-white/5 hover:bg-white/15"
+          >
+            {isRtl ? 'تصفير' : 'Reset'}
+          </button>
+        </div>
+      )}
+
       {/* Main Stage + Optional Side Tool Drawer */}
       <div className="flex-1 min-h-0 flex flex-col lg:flex-row overflow-hidden">
         {/* Slide / Content Canvas */}
-        <main className="flex-1 flex flex-col items-center justify-center p-4 sm:p-8 lg:p-10 overflow-y-auto">
+        <main
+          onMouseMove={(e) => {
+            if (!laserEnabled) return;
+            const rect = e.currentTarget.getBoundingClientRect();
+            setLaserPos({
+              x: e.clientX - rect.left,
+              y: e.clientY - rect.top,
+              visible: true,
+            });
+          }}
+          onMouseLeave={() => {
+            if (laserEnabled) setLaserPos((p) => ({ ...p, visible: false }));
+          }}
+          className={`relative flex-1 flex flex-col items-center justify-center p-4 sm:p-8 lg:p-10 overflow-y-auto ${
+            laserEnabled ? 'cursor-none' : ''
+          }`}
+        >
+          {laserEnabled && laserPos.visible && (
+            <div
+              aria-hidden="true"
+              className="pointer-events-none absolute z-50 w-5 h-5 -translate-x-1/2 -translate-y-1/2 rounded-full bg-rose-500 shadow-[0_0_18px_6px_rgba(244,63,94,0.85)] ring-2 ring-white/90"
+              style={{ left: `${laserPos.x}px`, top: `${laserPos.y}px` }}
+            />
+          )}
           <div className="w-full max-w-4xl bg-white text-[#0B1F3A] rounded-3xl shadow-2xl border border-slate-200 overflow-hidden flex flex-col min-h-[420px] sm:min-h-[480px]">
             <div className="px-6 sm:px-10 py-5 bg-[#0B1F3A] text-white flex items-center justify-between gap-4 border-b-4 border-[#C6A253]">
               <span className="text-xs sm:text-sm font-bold text-[#E5C87B]">

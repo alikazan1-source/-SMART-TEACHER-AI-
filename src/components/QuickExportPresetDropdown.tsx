@@ -214,8 +214,8 @@ export const QuickExportPresetDropdown: React.FC<QuickExportPresetDropdownProps>
   };
 
   return (
-    <div ref={containerRef} className="relative inline-flex shrink-0">
-      <div className="inline-flex items-stretch rounded-lg border border-[#C6A253]/80 dark:border-[#E5C87B]/70 bg-gradient-to-l from-[#0B1F3A] to-[#15345C] dark:from-[#162D50] dark:to-[#0F2341] text-white shadow-xs transition-all duration-200 hover:shadow-md hover:border-[#E5C87B]">
+    <div ref={containerRef} className="relative flex sm:inline-flex w-full sm:w-auto shrink-0">
+      <div className="flex sm:inline-flex w-full sm:w-auto items-stretch rounded-xl sm:rounded-lg border border-[#C6A253]/80 dark:border-[#E5C87B]/70 bg-gradient-to-l from-[#0B1F3A] to-[#15345C] dark:from-[#162D50] dark:to-[#0F2341] text-white shadow-xs transition-all duration-200 hover:shadow-md hover:border-[#E5C87B]">
         {/* Primary Instant Export Trigger for Selected Preset */}
         <button
           type="button"
@@ -226,7 +226,7 @@ export const QuickExportPresetDropdown: React.FC<QuickExportPresetDropdownProps>
               ? `تصدير فوري بصيغة ${activePresetMeta.labelAr}`
               : `Instant export as ${activePresetMeta.labelEn}`
           }
-          className="inline-flex items-center gap-1.5 min-h-[40px] sm:min-h-0 px-3 py-2 text-xs font-extrabold whitespace-nowrap hover:bg-white/10 transition-colors rounded-s-lg disabled:opacity-50"
+          className="flex-1 sm:flex-initial inline-flex items-center justify-center gap-1.5 min-h-[44px] sm:min-h-0 px-3 py-2 text-xs font-extrabold whitespace-nowrap hover:bg-white/10 transition-colors rounded-s-xl sm:rounded-s-lg disabled:opacity-50"
         >
           {isBusy ? (
             <Loader2 className="w-3.5 h-3.5 animate-spin text-[#F3DFA6]" />
@@ -258,9 +258,9 @@ export const QuickExportPresetDropdown: React.FC<QuickExportPresetDropdownProps>
               : 'Quick preview & edit titles before export (PDF / Word / PowerPoint)'
           }
           aria-label={isRtl ? 'معاينة سريعة قبل التصدير' : 'Quick preview before export'}
-          className="inline-flex items-center justify-center min-h-[40px] min-w-[36px] sm:min-h-0 sm:min-w-0 px-2 py-2 border-s border-white/15 hover:bg-white/15 transition-colors disabled:opacity-50"
+          className="inline-flex items-center justify-center min-h-[44px] min-w-[44px] sm:min-h-0 sm:min-w-0 px-2.5 sm:px-2 py-2 border-s border-white/15 hover:bg-white/15 transition-colors disabled:opacity-50"
         >
-          <Eye className="w-3.5 h-3.5 text-[#F3DFA6]" />
+          <Eye className="w-4 h-4 sm:w-3.5 sm:h-3.5 text-[#F3DFA6]" />
         </button>
 
         {/* Preset Selector Chevron */}
@@ -271,10 +271,10 @@ export const QuickExportPresetDropdown: React.FC<QuickExportPresetDropdownProps>
           aria-haspopup="menu"
           aria-expanded={open}
           aria-label={isRtl ? 'اختيار صيغة التصدير السريع' : 'Choose quick export format'}
-          className="inline-flex items-center justify-center min-h-[40px] min-w-[36px] sm:min-h-0 sm:min-w-0 px-2 py-2 border-s border-white/15 hover:bg-white/15 transition-colors rounded-e-lg disabled:opacity-50"
+          className="inline-flex items-center justify-center min-h-[44px] min-w-[44px] sm:min-h-0 sm:min-w-0 px-2.5 sm:px-2 py-2 border-s border-white/15 hover:bg-white/15 transition-colors rounded-e-xl sm:rounded-e-lg disabled:opacity-50"
         >
           <ChevronDown
-            className={`w-3.5 h-3.5 text-[#F3DFA6] transition-transform duration-200 ${
+            className={`w-4 h-4 sm:w-3.5 sm:h-3.5 text-[#F3DFA6] transition-transform duration-200 ${
               open ? 'rotate-180' : ''
             }`}
           />

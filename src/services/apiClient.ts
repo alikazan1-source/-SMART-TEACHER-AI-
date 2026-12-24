@@ -39,7 +39,16 @@ import type {
   SourceAnalysis,
 } from '../types/lesson';
 
-export type PreferredAiAgentId = 'auto' | 'gemini' | 'gemini_lite' | 'groq' | 'openrouter' | 'openai';
+export type PreferredAiAgentId =
+  | 'auto'
+  | 'gemini'
+  | 'gemini_lite'
+  | 'groq'
+  | 'nvidia'
+  | 'cohere'
+  | 'mistral'
+  | 'openrouter'
+  | 'openai';
 
 const PREFERRED_AI_AGENT_STORAGE_KEY = 'smart_teacher_preferred_ai_agent_v1';
 export const AI_AGENT_PREFERENCE_EVENT = 'smart-teacher-ai-agent-changed';
@@ -49,6 +58,9 @@ const VALID_AI_AGENT_IDS: ReadonlySet<string> = new Set<PreferredAiAgentId>([
   'gemini',
   'gemini_lite',
   'groq',
+  'nvidia',
+  'cohere',
+  'mistral',
   'openrouter',
   'openai',
 ]);
@@ -2865,7 +2877,7 @@ export interface ServerTeacherQuotaSnapshot {
 }
 
 export interface ServerAiProviderStatus {
-  id: 'gemini' | 'groq' | 'openrouter' | 'openai';
+  id: 'gemini' | 'groq' | 'nvidia' | 'cohere' | 'mistral' | 'openrouter' | 'openai';
   shortName?: string;
   labelAr: string;
   labelEn: string;
@@ -2876,7 +2888,7 @@ export interface ServerAiProviderStatus {
 }
 
 export interface ServerLastAiExecution {
-  providerId: 'gemini' | 'groq' | 'openrouter' | 'openai';
+  providerId: 'gemini' | 'groq' | 'nvidia' | 'cohere' | 'mistral' | 'openrouter' | 'openai';
   providerShortName: string;
   providerLabelAr: string;
   providerLabelEn: string;
@@ -2887,7 +2899,7 @@ export interface ServerLastAiExecution {
 
 export interface ServerAiAgentOption {
   id: PreferredAiAgentId;
-  providerId: 'auto' | 'gemini' | 'groq' | 'openrouter' | 'openai';
+  providerId: 'auto' | 'gemini' | 'groq' | 'nvidia' | 'cohere' | 'mistral' | 'openrouter' | 'openai';
   shortName: string;
   labelAr: string;
   labelEn: string;
@@ -2899,7 +2911,15 @@ export interface ServerAiAgentOption {
 }
 
 export interface ServerAiPlatformSnapshot {
-  activeProviderId: 'gemini' | 'groq' | 'openrouter' | 'openai' | 'none';
+  activeProviderId:
+    | 'gemini'
+    | 'groq'
+    | 'nvidia'
+    | 'cohere'
+    | 'mistral'
+    | 'openrouter'
+    | 'openai'
+    | 'none';
   activeProviderShortName: string;
   activeProviderLabelAr: string;
   activeProviderLabelEn: string;
@@ -2949,3 +2969,201 @@ export async function apiFetchAdminTeachersDailyQuotas(): Promise<AdminTeachersD
     'تعذر قراءة مؤشرات استهلاك المعلمين اليومي.'
   );
 }
+
+// ---------------------------------------------------------------------------
+// New AI Teacher Suite API Clients
+// ---------------------------------------------------------------------------
+export interface WorksheetGradeItemClient {
+  questionLabel: string;
+  studentAnswerSummary: string;
+  status: 'correct' | 'partial' | 'incorrect' | 'blank';
+  earnedMarks: number;
+  maxMarks: number;
+  feedback: string;
+}
+
+export interface WorksheetGradingResponse {
+  grading: {
+    studentNameDetected: string;
+    overallScore: number;
+    maxScore: number;
+    percentage: number;
+    performanceBand: 'excellent' | 'good' | 'developing' | 'needs_support';
+    summaryFeedback: string;
+    strengths: string[];
+    areasToImprove: string[];
+    remedialRecommendation: string;
+    whatsappFeedbackDraft: string;
+    items: WorksheetGradeItemClient[];
+  };
+  provider: string;
+  model: string;
+}
+
+export async function apiGradeStudentWorksheet(payload: {
+  lessonTitle: string;
+  subject: string;
+  grade?: string;
+  language: 'ar' | 'en';
+  studentName?: string;
+  rubricNotes?: string;
+  referenceQuestions: Array<{ question: string; modelAnswer: string; marks?: number }>;
+  images: Array<{ mimeType: string; base64: string }>;
+}): Promise<WorksheetGradingResponse> {
+  const res = await requestWithResilience('/api/ai/grade-worksheet', {
+    method: 'POST',
+    requireAuth: true,
+    isJson: true,
+    buildBody: () => JSON.stringify(payload),
+    networkErrorArabic: 'تعذّر الاتصال بالخادم لتصحيح ورقة العمل المصوّرة.',
+    timeoutErrorArabic: 'استغرق تصحيح الورقة وقتاً أطول من المعتاد. يرجى المحاولة مرة أخرى.',
+    timeoutMs: 95_000,
+    retries: 0,
+  });
+  return parseJsonResponse<WorksheetGradingResponse>(
+    res,
+    'تعذّر تصحيح ورقة العمل المصوّرة حالياً.'
+  );
+}
+
+export interface DifferentiatedTrackClient {
+  tier: 'support' | 'standard' | 'enrichment';
+  title: string;
+  targetAudience: string;
+  simplifiedExplanation: string;
+  adaptedObjectives: string[];
+  classroomActivity: string;
+  scaffoldTips: string[];
+  practiceQuestions: Array<{
+    question: string;
+    hint: string;
+    expectedAnswer: string;
+  }>;
+  accessibilityNote: string;
+}
+
+export interface DifferentiationResponse {
+  differentiation: {
+    lessonTitle: string;
+    accessibilityHighlights: string[];
+    tracks: DifferentiatedTrackClient[];
+  };
+  provider: string;
+  model: string;
+}
+
+export async function apiDifferentiateLesson(payload: {
+  title: string;
+  subject: string;
+  grade?: string;
+  language: 'ar' | 'en';
+  summary: string;
+  objectives: string[];
+  keyConcepts: string[];
+}): Promise<DifferentiationResponse> {
+  const res = await requestWithResilience('/api/ai/differentiate-lesson', {
+    method: 'POST',
+    requireAuth: true,
+    isJson: true,
+    buildBody: () => JSON.stringify(payload),
+    networkErrorArabic: 'تعذّر الاتصال بالخادم لتوليد مسارات التمايز التربوي.',
+    timeoutErrorArabic: 'استغرق توليد مسارات التمايز وقتاً أطول من المعتاد.',
+    timeoutMs: 85_000,
+    retries: 1,
+  });
+  return parseJsonResponse<DifferentiationResponse>(
+    res,
+    'تعذّر توليد مسارات التمايز التربوي حالياً.'
+  );
+}
+
+export interface ParentSummaryCardClient {
+  headline: string;
+  greeting: string;
+  whatWeLearned: string[];
+  homeValueActivity: {
+    title: string;
+    description: string;
+    durationMinutes: number;
+  };
+  familyDiscussionPrompt: string;
+  homeworkReminder: string;
+  encouragementClosing: string;
+  whatsappMessage: string;
+}
+
+export interface ParentSummaryResponse {
+  card: ParentSummaryCardClient;
+  provider: string;
+  model: string;
+}
+
+export async function apiGenerateParentSummaryCard(payload: {
+  title: string;
+  subject: string;
+  grade?: string;
+  teacherName?: string;
+  schoolName?: string;
+  language: 'ar' | 'en';
+  summary: string;
+  objectives: string[];
+  homework?: string;
+}): Promise<ParentSummaryResponse> {
+  const res = await requestWithResilience('/api/ai/parent-summary', {
+    method: 'POST',
+    requireAuth: true,
+    isJson: true,
+    buildBody: () => JSON.stringify(payload),
+    networkErrorArabic: 'تعذّر الاتصال بالخادم لتوليد بطاقة وليّ الأمر.',
+    timeoutErrorArabic: 'استغرق توليد بطاقة وليّ الأمر وقتاً أطول من المعتاد.',
+    timeoutMs: 65_000,
+    retries: 1,
+  });
+  return parseJsonResponse<ParentSummaryResponse>(
+    res,
+    'تعذّر توليد بطاقة ملخّص وليّ الأمر حالياً.'
+  );
+}
+
+export interface VoiceLessonBlueprintClient {
+  suggestedTitle: string;
+  suggestedSubject: string;
+  suggestedGrade: string;
+  durationMinutes: number;
+  summary: string;
+  objectives: string[];
+  keyConcepts: string[];
+  warmupIdea: string;
+  teachingSteps: Array<{ stepTitle: string; minutes: number; description: string }>;
+  quickFormativeQuestions: Array<{ question: string; expectedAnswer: string }>;
+  structuredSourceText: string;
+}
+
+export interface VoiceToLessonResponse {
+  blueprint: VoiceLessonBlueprintClient;
+  provider: string;
+  model: string;
+}
+
+export async function apiGenerateVoiceLessonBlueprint(payload: {
+  transcript: string;
+  language: 'ar' | 'en';
+  preferredSubject?: string;
+  preferredGrade?: string;
+}): Promise<VoiceToLessonResponse> {
+  const res = await requestWithResilience('/api/ai/voice-to-lesson', {
+    method: 'POST',
+    requireAuth: true,
+    isJson: true,
+    buildBody: () => JSON.stringify(payload),
+    networkErrorArabic: 'تعذّر الاتصال بالخادم لتحويل الإملاء الصوتي إلى خطة درس.',
+    timeoutErrorArabic: 'استغرق تحويل الإملاء الصوتي وقتاً أطول من المعتاد.',
+    timeoutMs: 70_000,
+    retries: 1,
+  });
+  return parseJsonResponse<VoiceToLessonResponse>(
+    res,
+    'تعذّر تحويل الإملاء الصوتي إلى مسودة درس حالياً.'
+  );
+}
+

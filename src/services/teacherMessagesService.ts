@@ -29,8 +29,34 @@ const READ_STORAGE_PREFIX = 'smart_teacher_read_msgs_v1_';
 const READ_GROUP_STORAGE_PREFIX = 'smart_teacher_read_group_msgs_v1_';
 export const MESSAGES_READ_UPDATED_EVENT = 'smart-teacher-messages-read-updated';
 
-function clampStr(value: string | undefined, max: number): string {
-  return (value || '').trim().slice(0, max);
+// Strip ASCII control characters (preserving tabs/newlines when multiline) and Unicode Bidi-override spoofing characters
+const UNSAFE_INLINE_CONTROL_RE = /[\u0000-\u001F\u007F\u202A-\u202E\u2066-\u2069]/g;
+const UNSAFE_MULTILINE_CONTROL_RE = /[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F\u202A-\u202E\u2066-\u2069]/g;
+
+/**
+ * Sanitizes messaging text by stripping invisible control characters and Unicode
+ * directional override characters (which can spoof message titles or sender names),
+ * trimming surrounding whitespace, and clamping to the maximum length allowed by Firestore rules.
+ */
+export function sanitizeMessagingText(
+  value: string | undefined,
+  max: number,
+  multiline = false
+): string {
+  const re = multiline ? UNSAFE_MULTILINE_CONTROL_RE : UNSAFE_INLINE_CONTROL_RE;
+  return (value || '').replace(re, '').trim().slice(0, max);
+}
+
+function clampStr(value: string | undefined, max: number, multiline = false): string {
+  return sanitizeMessagingText(value, max, multiline);
+}
+
+// Lightweight per-sender cooldown to prevent accidental double-posting or rapid spam bursts
+const GROUP_MESSAGE_COOLDOWN_MS = 2500;
+const lastGroupPostTimestampByUid = new Map<string, number>();
+
+export function resetGroupMessageCooldownForTest(): void {
+  lastGroupPostTimestampByUid.clear();
 }
 
 function extractMillis(ts: unknown): number {
@@ -87,16 +113,25 @@ export async function saveTeacherMessageRecord(
           )
         ).slice(0, 50);
 
+  const cleanSubject = clampStr(input.subject, 180, false);
+  const cleanBody = clampStr(input.body, 4000, true);
+  if (!cleanSubject || !cleanBody) {
+    throw new Error('يرجى كتابة عنوان الرسالة ونصها بشكل صالح قبل الإرسال.');
+  }
+  if (input.audienceType === 'selected' && cleanRecipientUids.length === 0) {
+    throw new Error('يرجى تحديد معلم واحد على الأقل لديه حساب فعّال قبل إرسال الرسالة الخاصة.');
+  }
+
   const payload = {
     id: safeId,
     senderUid: sanitizeId(input.senderUid),
-    senderName: clampStr(input.senderName, 120) || 'إدارة المنصة',
+    senderName: clampStr(input.senderName, 120, false) || 'إدارة المنصة',
     category: input.category,
     audienceType: input.audienceType,
     recipientUids: cleanRecipientUids,
     recipientCount: Math.max(1, Math.min(5000, Math.round(input.recipientCount || 1))),
-    subject: clampStr(input.subject, 180) || 'رسالة من إدارة المنصة',
-    body: clampStr(input.body, 4000) || '-',
+    subject: cleanSubject,
+    body: cleanBody,
     showInApp: Boolean(input.showInApp),
     emailDeliveryMode: input.emailDeliveryMode,
     emailSentCount: Math.max(0, Math.min(5000, Math.round(input.emailSentCount || 0))),
@@ -352,20 +387,40 @@ export interface CreateGroupMessageInput {
 export async function createGroupMessage(
   input: CreateGroupMessageInput
 ): Promise<GroupMessageRecord> {
-  const id = `gmsg_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+  const safeSenderUid = sanitizeId(input.senderUid);
+  if (!safeSenderUid || safeSenderUid === 'item' || safeSenderUid === 'demo') {
+    throw new Error('يلزم تسجيل الدخول بحساب معلم موثّق قبل إرسال الرسائل الجماعية.');
+  }
+
+  const cleanSubject = clampStr(input.subject, 180, false);
+  const cleanBody = clampStr(input.body, 3000, true);
+  if (!cleanSubject || !cleanBody) {
+    throw new Error('يرجى كتابة عنوان الرسالة الجماعية ونصها بشكل صالح قبل الإرسال.');
+  }
+
+  const nowMs = Date.now();
+  if (input.senderRole !== 'admin') {
+    const lastSent = lastGroupPostTimestampByUid.get(safeSenderUid) || 0;
+    if (nowMs - lastSent < GROUP_MESSAGE_COOLDOWN_MS) {
+      throw new Error('يرجى الانتظار لحظات قليلة قبل إرسال رسالة جماعية أخرى.');
+    }
+    lastGroupPostTimestampByUid.set(safeSenderUid, nowMs);
+  }
+
+  const id = `gmsg_${nowMs}_${Math.random().toString(36).slice(2, 8)}`;
   const safeId = sanitizeId(id);
   const path = `${GROUP_MESSAGES_COLLECTION}/${safeId}`;
-  const cleanSchool = clampStr(input.senderSchool, 160);
+  const cleanSchool = clampStr(input.senderSchool, 160, false);
 
   const payload: Record<string, unknown> = {
     id: safeId,
-    senderUid: sanitizeId(input.senderUid),
-    senderName: clampStr(input.senderName, 120) || 'معلم مشارك',
+    senderUid: safeSenderUid,
+    senderName: clampStr(input.senderName, 120, false) || 'معلم مشارك',
     senderRole: input.senderRole === 'admin' ? 'admin' : 'teacher',
     visibility: 'teachers',
     topic: input.topic,
-    subject: clampStr(input.subject, 180) || 'رسالة جماعية',
-    body: clampStr(input.body, 3000) || '-',
+    subject: cleanSubject,
+    body: cleanBody,
     pinned: input.senderRole === 'admin' ? Boolean(input.pinned) : false,
     createdAt: serverTimestamp(),
   };

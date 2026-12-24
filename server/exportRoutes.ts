@@ -9,15 +9,21 @@ import {
 import { buildOfficialLessonDocxBuffer, buildStudentWorksheetDocxBuffer } from './docxService';
 import { buildEditablePptxBuffer } from './pptxService';
 import type { LessonProject } from '../src/types/lesson';
+import { DEMO_SAMPLE_PROJECT } from '../src/data/templates';
 import { normalizeDocumentExportTemplateId } from '../src/services/documentExportTemplates';
 import { enforceTwelverSalutationDeep } from '../src/services/islamicSalutationGuard';
+
+function isBuiltInDemoProject(project: LessonProject): boolean {
+  return project.id === 'demo_photosynthesis_sample' && project.ownerId === 'demo';
+}
 
 function isAuthorizedProjectExporter(
   project: LessonProject,
   user?: { uid: string; email?: string; emailVerified?: boolean }
 ): boolean {
   if (!user?.uid) return false;
-  if (!project.ownerId || project.ownerId === 'demo') return true;
+  if (isBuiltInDemoProject(project)) return true;
+  if (!project.ownerId) return false;
   if (project.ownerId === user.uid) return true;
   if (isAdminUser(user)) return true;
   if (
@@ -34,24 +40,27 @@ async function authorizeExportRequest(
   req: AuthenticatedRequest,
   res: Response,
   project: LessonProject
-): Promise<boolean> {
-  const isBuiltInDemo = project.id === 'demo_photosynthesis_sample' && project.ownerId === 'demo';
-  if (isBuiltInDemo) return true;
+): Promise<LessonProject | null> {
+  if (isBuiltInDemoProject(project)) {
+    // Unauthenticated demo exports strictly use the trusted server-side sample project
+    // so arbitrary external URLs, SVGs, or oversized payloads cannot bypass authentication.
+    return DEMO_SAMPLE_PROJECT;
+  }
 
   let verified = false;
   await verifyFirebaseToken(req, res, () => {
     verified = true;
   });
-  if (!verified) return false;
+  if (!verified) return null;
 
   if (!isAuthorizedProjectExporter(project, req.user)) {
     const isFirestoreAdmin = await resolveAdminStatus(req);
     if (!isFirestoreAdmin) {
       res.status(403).json({ error: 'غير مصرح لك بتصدير مشروع لا يتبع لحسابك أو لم تتم دعوتك للتعاون فيه.' });
-      return false;
+      return null;
     }
   }
-  return true;
+  return project;
 }
 
 function buildSafeAttachmentName(title: string | undefined, fallback: string): string {
@@ -84,12 +93,12 @@ export function registerExportRoutes(app: Express): void {
           return;
         }
 
-        const allowed = await authorizeExportRequest(req, res, project);
-        if (!allowed) return;
+        const authorizedProject = await authorizeExportRequest(req, res, project);
+        if (!authorizedProject) return;
 
-        const sanitizedProject = enforceTwelverSalutationDeep(project);
+        const sanitizedProject = enforceTwelverSalutationDeep(authorizedProject);
         const buffer = await buildEditablePptxBuffer(sanitizedProject);
-        const safeFilename = buildSafeAttachmentName(project.title, 'SmartTeacherAI');
+        const safeFilename = buildSafeAttachmentName(authorizedProject.title, 'SmartTeacherAI');
 
         res.setHeader(
           'Content-Type',
@@ -119,22 +128,22 @@ export function registerExportRoutes(app: Express): void {
           return;
         }
 
-        const allowed = await authorizeExportRequest(req, res, project);
-        if (!allowed) return;
+        const authorizedProject = await authorizeExportRequest(req, res, project);
+        if (!authorizedProject) return;
 
         const rawBranding = req.body?.branding as
           | { teacherName?: string; schoolName?: string; templateId?: string }
           | undefined;
         const branding = rawBranding
           ? {
-              teacherName: rawBranding.teacherName,
-              schoolName: rawBranding.schoolName,
+              teacherName: typeof rawBranding.teacherName === 'string' ? rawBranding.teacherName.slice(0, 120) : undefined,
+              schoolName: typeof rawBranding.schoolName === 'string' ? rawBranding.schoolName.slice(0, 160) : undefined,
               templateId: normalizeDocumentExportTemplateId(rawBranding.templateId),
             }
           : undefined;
-        const sanitizedProject = enforceTwelverSalutationDeep(project);
+        const sanitizedProject = enforceTwelverSalutationDeep(authorizedProject);
         const buffer = await buildOfficialLessonDocxBuffer(sanitizedProject, branding);
-        const safeFilename = buildSafeAttachmentName(project.title, 'Lesson_Prep');
+        const safeFilename = buildSafeAttachmentName(authorizedProject.title, 'Lesson_Prep');
 
         res.setHeader(
           'Content-Type',
@@ -175,18 +184,23 @@ export function registerExportRoutes(app: Express): void {
           return;
         }
 
-        const allowed = await authorizeExportRequest(req, res, project);
-        if (!allowed) return;
+        const authorizedProject = await authorizeExportRequest(req, res, project);
+        if (!authorizedProject) return;
 
         const options = rawOptions
           ? {
-              ...rawOptions,
+              includeWarmup: Boolean(rawOptions.includeWarmup ?? true),
+              includeActivity: Boolean(rawOptions.includeActivity ?? true),
+              includeAssessment: Boolean(rawOptions.includeAssessment ?? true),
+              includeHomework: Boolean(rawOptions.includeHomework ?? true),
+              teacherName: typeof rawOptions.teacherName === 'string' ? rawOptions.teacherName.slice(0, 120) : undefined,
+              schoolName: typeof rawOptions.schoolName === 'string' ? rawOptions.schoolName.slice(0, 160) : undefined,
               templateId: normalizeDocumentExportTemplateId(rawOptions.templateId),
             }
           : undefined;
-        const sanitizedProject = enforceTwelverSalutationDeep(project);
+        const sanitizedProject = enforceTwelverSalutationDeep(authorizedProject);
         const buffer = await buildStudentWorksheetDocxBuffer(sanitizedProject, options);
-        const safeFilename = buildSafeAttachmentName(project.title, 'Student_Worksheet');
+        const safeFilename = buildSafeAttachmentName(authorizedProject.title, 'Student_Worksheet');
 
         res.setHeader(
           'Content-Type',

@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import {
   ChevronDown,
   ChevronUp,
@@ -19,7 +19,7 @@ interface LessonExecutiveSummaryBlockProps {
   onOpenAudioBriefing?: (project: LessonProject) => void;
 }
 
-export const LessonExecutiveSummaryBlock: React.FC<LessonExecutiveSummaryBlockProps> = ({
+export const LessonExecutiveSummaryBlock: React.FC<LessonExecutiveSummaryBlockProps> = React.memo(({
   project,
   lang,
   generating = false,
@@ -30,7 +30,10 @@ export const LessonExecutiveSummaryBlock: React.FC<LessonExecutiveSummaryBlockPr
   const isRtl = lang === 'ar';
   const [expanded, setExpanded] = useState(false);
 
-  const { summary, isAiGenerated } = resolveLessonExecutiveSummary(project, lang);
+  const { summary, isAiGenerated } = useMemo(
+    () => resolveLessonExecutiveSummary(project, lang),
+    [project, lang]
+  );
 
   return (
     <div
@@ -163,4 +166,6 @@ export const LessonExecutiveSummaryBlock: React.FC<LessonExecutiveSummaryBlockPr
       )}
     </div>
   );
-};
+});
+
+LessonExecutiveSummaryBlock.displayName = 'LessonExecutiveSummaryBlock';

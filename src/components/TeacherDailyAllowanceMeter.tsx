@@ -94,7 +94,7 @@ export const TeacherSidebarAllowanceMeter: React.FC<TeacherSidebarAllowanceMeter
       }
       className={`${
         isBanner
-          ? 'w-full sm:w-auto sm:min-w-[218px] max-w-[260px] rounded-xl border px-3 py-1.5 text-start transition-colors space-y-1 cursor-pointer'
+          ? 'w-auto min-w-[196px] sm:min-w-[218px] max-w-[260px] rounded-xl border px-2.5 sm:px-3 py-1.5 min-h-[42px] sm:min-h-0 text-start transition-colors space-y-1 cursor-pointer shrink-0'
           : 'mt-2 w-full rounded-lg border px-2.5 py-2 text-start transition-colors space-y-1.5 cursor-pointer'
       } ${visual.sidebarCardClass}`}
     >

@@ -18,6 +18,13 @@ import {
 } from 'lucide-react';
 import type { AppLanguage, LessonProject } from '../types/lesson';
 import type { QuickExportPresetId } from './QuickExportPresetDropdown';
+import {
+  extractCurrentDeckColors,
+  resolvePptxExportPalette,
+  type PptxPaletteArchetypeId,
+  type PptxPaletteColors,
+} from '../data/pptxPaletteArchetypes';
+import { PptxPaletteArchetypeSelector } from './PptxPaletteArchetypeSelector';
 
 interface ExportQuickPreviewModalProps {
   open: boolean;
@@ -59,6 +66,10 @@ export const ExportQuickPreviewModal: React.FC<ExportQuickPreviewModalProps> = (
   );
   const [draftSlideTitles, setDraftSlideTitles] = useState<string[]>([]);
   const [selectedSlideIdx, setSelectedSlideIdx] = useState(0);
+  const [selectedArchetypeId, setSelectedArchetypeId] = useState<PptxPaletteArchetypeId>('keep_current');
+  const [customPalette, setCustomPalette] = useState<PptxPaletteColors>(() =>
+    extractCurrentDeckColors(project.designConfig)
+  );
   const [syncEditsToLesson, setSyncEditsToLesson] = useState(true);
   const [exporting, setExporting] = useState(false);
 
@@ -85,6 +96,8 @@ export const ExportQuickPreviewModal: React.FC<ExportQuickPreviewModalProps> = (
     setDraftDate(project.lessonPlan?.officialPrepForm?.date || new Date().toISOString().slice(0, 10));
     setDraftSlideTitles((project.presentation?.slides || []).map((s) => s.title || ''));
     setSelectedSlideIdx(0);
+    setSelectedArchetypeId('keep_current');
+    setCustomPalette(extractCurrentDeckColors(project.designConfig));
     setExporting(false);
   }, [open, initialPreset, project, teacherName, schoolName]);
 
@@ -115,8 +128,27 @@ export const ExportQuickPreviewModal: React.FC<ExportQuickPreviewModalProps> = (
     ) {
       return true;
     }
+    if (selectedArchetypeId !== 'keep_current') {
+      return true;
+    }
     return slides.some((s, idx) => (draftSlideTitles[idx] ?? s.title) !== s.title);
-  }, [draftTitle, draftSubject, draftGrade, draftTeacher, draftDate, draftSlideTitles, project, teacherName, slides]);
+  }, [
+    draftTitle,
+    draftSubject,
+    draftGrade,
+    draftTeacher,
+    draftDate,
+    draftSlideTitles,
+    selectedArchetypeId,
+    project,
+    teacherName,
+    slides,
+  ]);
+
+  const resolvedExportPalette = useMemo(
+    () => resolvePptxExportPalette(selectedArchetypeId, project.designConfig, customPalette),
+    [selectedArchetypeId, project.designConfig, customPalette]
+  );
 
   const previewProject = useMemo<LessonProject>(() => {
     const cleanTitle = draftTitle.trim() || project.title;
@@ -156,8 +188,24 @@ export const ExportQuickPreviewModal: React.FC<ExportQuickPreviewModalProps> = (
       grade: cleanGrade,
       lessonPlan: updatedPlan,
       presentation: updatedPresentation,
+      designConfig: {
+        ...project.designConfig,
+        primaryColor: resolvedExportPalette.primaryColor,
+        accentColor: resolvedExportPalette.accentColor,
+        backgroundColor: resolvedExportPalette.backgroundColor,
+        textColor: resolvedExportPalette.textColor,
+      },
     };
-  }, [project, draftTitle, draftSubject, draftGrade, draftTeacher, draftDate, draftSlideTitles]);
+  }, [
+    project,
+    draftTitle,
+    draftSubject,
+    draftGrade,
+    draftTeacher,
+    draftDate,
+    draftSlideTitles,
+    resolvedExportPalette,
+  ]);
 
   if (!open) return null;
 
@@ -206,6 +254,8 @@ export const ExportQuickPreviewModal: React.FC<ExportQuickPreviewModalProps> = (
     setDraftSchool(schoolName.trim());
     setDraftDate(project.lessonPlan?.officialPrepForm?.date || new Date().toISOString().slice(0, 10));
     setDraftSlideTitles(slides.map((s) => s.title || ''));
+    setSelectedArchetypeId('keep_current');
+    setCustomPalette(extractCurrentDeckColors(project.designConfig));
   };
 
   const handleSaveEditsOnly = () => {
@@ -290,6 +340,8 @@ export const ExportQuickPreviewModal: React.FC<ExportQuickPreviewModalProps> = (
   const timelineBlocks = previewProject.lessonPlan?.timeline || [];
   const primaryColor = previewProject.designConfig?.primaryColor || '#0B1F3A';
   const secondaryColor = previewProject.designConfig?.accentColor || '#C6A253';
+  const slideBgColor = previewProject.designConfig?.backgroundColor || '#F8FAFC';
+  const slideTextColor = previewProject.designConfig?.textColor || '#0B1F3A';
 
   return (
     <div
@@ -478,52 +530,66 @@ export const ExportQuickPreviewModal: React.FC<ExportQuickPreviewModalProps> = (
                   </div>
                 )}
 
-                {/* Quick Slide Titles Editor when previewing PowerPoint */}
+                {/* Quick Slide Titles & Color Palette Archetype Editor when previewing PowerPoint */}
                 {activePreset === 'pptx_summary' && previewSlides.length > 0 && (
-                  <div className="pt-2 border-t border-slate-200 dark:border-slate-700 space-y-2">
-                    <div className="flex items-center justify-between">
-                      <span className="text-[11px] font-extrabold text-[#0B1F3A] dark:text-slate-100">
-                        {isRtl ? `عناوين الشرائح (${previewSlides.length})` : `Slide Titles (${previewSlides.length})`}
-                      </span>
-                      <span className="text-[10px] text-slate-400">
-                        {isRtl ? 'انقر للمعاينة' : 'Click to preview'}
-                      </span>
+                  <>
+                    <div className="pt-2 border-t border-slate-200 dark:border-slate-700">
+                      <PptxPaletteArchetypeSelector
+                        selectedId={selectedArchetypeId}
+                        onSelectId={setSelectedArchetypeId}
+                        currentDesign={project.designConfig}
+                        customColors={customPalette}
+                        onCustomColorsChange={setCustomPalette}
+                        isRtl={isRtl}
+                        compact
+                      />
                     </div>
-                    <div className="max-h-52 overflow-y-auto space-y-1.5 pe-1">
-                      {previewSlides.map((s, idx) => (
-                        <div
-                          key={s.id || idx}
-                          className={`flex items-center gap-1.5 p-1 rounded-lg border transition-colors ${
-                            selectedSlideIdx === idx
-                              ? 'border-[#C6A253] bg-amber-50/50 dark:bg-amber-950/20'
-                              : 'border-transparent hover:bg-white dark:hover:bg-slate-900/60'
-                          }`}
-                        >
-                          <button
-                            type="button"
-                            onClick={() => setSelectedSlideIdx(idx)}
-                            className="w-6 h-6 rounded bg-[#0B1F3A] text-[#F3DFA6] text-[10px] font-mono font-bold shrink-0"
+
+                    <div className="pt-2 border-t border-slate-200 dark:border-slate-700 space-y-2">
+                      <div className="flex items-center justify-between">
+                        <span className="text-[11px] font-extrabold text-[#0B1F3A] dark:text-slate-100">
+                          {isRtl ? `عناوين الشرائح (${previewSlides.length})` : `Slide Titles (${previewSlides.length})`}
+                        </span>
+                        <span className="text-[10px] text-slate-400">
+                          {isRtl ? 'انقر للمعاينة' : 'Click to preview'}
+                        </span>
+                      </div>
+                      <div className="max-h-44 overflow-y-auto space-y-1.5 pe-1">
+                        {previewSlides.map((s, idx) => (
+                          <div
+                            key={s.id || idx}
+                            className={`flex items-center gap-1.5 p-1 rounded-lg border transition-colors ${
+                              selectedSlideIdx === idx
+                                ? 'border-[#C6A253] bg-amber-50/50 dark:bg-amber-950/20'
+                                : 'border-transparent hover:bg-white dark:hover:bg-slate-900/60'
+                            }`}
                           >
-                            {idx + 1}
-                          </button>
-                          <input
-                            type="text"
-                            value={draftSlideTitles[idx] ?? s.title}
-                            onFocus={() => setSelectedSlideIdx(idx)}
-                            onChange={(e) => {
-                              const val = e.target.value;
-                              setDraftSlideTitles((prev) => {
-                                const next = [...prev];
-                                next[idx] = val;
-                                return next;
-                              });
-                            }}
-                            className="flex-1 min-w-0 px-2 py-1 rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-[11px] font-semibold text-[#0B1F3A] dark:text-slate-100 focus:outline-none focus:ring-1 focus:ring-[#C6A253]"
-                          />
-                        </div>
-                      ))}
+                            <button
+                              type="button"
+                              onClick={() => setSelectedSlideIdx(idx)}
+                              className="w-6 h-6 rounded bg-[#0B1F3A] text-[#F3DFA6] text-[10px] font-mono font-bold shrink-0"
+                            >
+                              {idx + 1}
+                            </button>
+                            <input
+                              type="text"
+                              value={draftSlideTitles[idx] ?? s.title}
+                              onFocus={() => setSelectedSlideIdx(idx)}
+                              onChange={(e) => {
+                                const val = e.target.value;
+                                setDraftSlideTitles((prev) => {
+                                  const next = [...prev];
+                                  next[idx] = val;
+                                  return next;
+                                });
+                              }}
+                              className="flex-1 min-w-0 px-2 py-1 rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-[11px] font-semibold text-[#0B1F3A] dark:text-slate-100 focus:outline-none focus:ring-1 focus:ring-[#C6A253]"
+                            />
+                          </div>
+                        ))}
+                      </div>
                     </div>
-                  </div>
+                  </>
                 )}
 
                 {onUpdateProject && (
@@ -567,10 +633,12 @@ export const ExportQuickPreviewModal: React.FC<ExportQuickPreviewModalProps> = (
                       style={{
                         background:
                           activeSlide.layout === 'cover' || selectedSlideIdx === 0
-                            ? `linear-gradient(135deg, ${primaryColor}, #142D4F)`
-                            : previewProject.designConfig?.backgroundColor || '#F8FAFC',
+                            ? `linear-gradient(135deg, ${primaryColor}, ${primaryColor}DD)`
+                            : slideBgColor,
                         color:
-                          activeSlide.layout === 'cover' || selectedSlideIdx === 0 ? '#FFFFFF' : '#0B1F3A',
+                          activeSlide.layout === 'cover' || selectedSlideIdx === 0
+                            ? '#FFFFFF'
+                            : slideTextColor,
                       }}
                     >
                       {/* Top Accent Bar */}

@@ -90,7 +90,7 @@ export const WorkspaceQuickNavBar: React.FC<WorkspaceQuickNavBarProps> = ({
         <button
           type="button"
           onClick={() => onSelectTab('hub')}
-          className="inline-flex items-center justify-center gap-1.5 min-h-[40px] sm:min-h-0 px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-[#F7F9FC] dark:bg-slate-800 text-xs font-bold text-[#0B1F3A] dark:text-slate-100 hover:border-[var(--brand-accent-strong)] transition-colors whitespace-nowrap shrink-0"
+          className="inline-flex items-center justify-center gap-1.5 min-h-[44px] min-w-[44px] sm:min-h-0 sm:min-w-0 px-2.5 py-1.5 rounded-xl sm:rounded-lg border border-slate-200 dark:border-slate-700 bg-[#F7F9FC] dark:bg-slate-800 text-xs font-bold text-[#0B1F3A] dark:text-slate-100 hover:border-[var(--brand-accent-strong)] transition-colors whitespace-nowrap shrink-0"
           title={isRtl ? 'العودة إلى شبكة بطاقات الدرس' : 'Back to all lesson cards'}
         >
           <LayoutGrid className="w-4 h-4 sm:w-3.5 sm:h-3.5 text-[var(--brand-accent-strong)] dark:text-[var(--brand-accent)]" />
@@ -103,7 +103,7 @@ export const WorkspaceQuickNavBar: React.FC<WorkspaceQuickNavBarProps> = ({
             type="button"
             onClick={() => setMenuOpen((v) => !v)}
             aria-expanded={menuOpen}
-            className="w-full sm:w-auto inline-flex items-center gap-2 min-h-[40px] sm:min-h-0 px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs font-extrabold text-[#0B1F3A] dark:text-white hover:border-[var(--brand-primary)] transition-colors max-w-full sm:max-w-[300px]"
+            className="w-full sm:w-auto inline-flex items-center gap-2 min-h-[44px] sm:min-h-0 px-2.5 py-1.5 rounded-xl sm:rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs font-extrabold text-[#0B1F3A] dark:text-white hover:border-[var(--brand-primary)] transition-colors max-w-full sm:max-w-[300px]"
           >
             <span
               className={`w-6 h-6 rounded-md flex items-center justify-center shrink-0 ${currentTab.iconBoxActive}`}
@@ -137,42 +137,86 @@ export const WorkspaceQuickNavBar: React.FC<WorkspaceQuickNavBarProps> = ({
                   <span>{isRtl ? 'الانتقال السريع إلى قسم:' : 'Jump directly to module:'}</span>
                   <span className="font-mono-num tabular-nums">{tabs.length}</span>
                 </div>
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-1 max-h-[55dvh] sm:max-h-[60vh] overflow-y-auto">
-                {tabs.map((tab, idx) => {
-                  const isCurrent = tab.id === activeTab;
-                  return (
-                    <button
-                      key={tab.id}
-                      type="button"
-                      role="menuitem"
-                      onClick={() => {
-                        setMenuOpen(false);
-                        onSelectTab(tab.id);
-                      }}
-                      className={`flex items-center gap-2.5 px-2.5 py-2 rounded-lg text-start text-xs font-bold transition-colors ${
-                        isCurrent
-                          ? 'bg-[var(--brand-primary)] text-white'
-                          : 'text-[#0B1F3A] dark:text-slate-200 hover:bg-[#F7F9FC] dark:hover:bg-slate-800'
-                      }`}
-                    >
-                      <span
-                        className={`w-7 h-7 rounded-md flex items-center justify-center shrink-0 ${
-                          isCurrent ? tab.iconBoxActive : tab.iconBoxIdle
-                        }`}
-                      >
-                        {tab.icon}
-                      </span>
-                      <span className="truncate flex-1">{tab.label}</span>
-                      <span
-                        className={`text-[10px] font-mono-num tabular-nums shrink-0 ${
-                          isCurrent ? 'text-white/75' : 'text-slate-400'
-                        }`}
-                      >
-                        {idx + 1}
-                      </span>
-                    </button>
-                  );
-                })}
+                <div className="space-y-2.5 max-h-[58dvh] sm:max-h-[64vh] overflow-y-auto px-0.5">
+                  {(
+                    [
+                      {
+                        key: 'prep',
+                        label: isRtl ? 'التحضير والخطة' : 'Planning & Prep',
+                        ids: ['plan', 'assistant', 'mindmap', 'flashcards'],
+                      },
+                      {
+                        key: 'visuals',
+                        label: isRtl ? 'العرض والمرئيات' : 'Deck & Visuals',
+                        ids: ['presentation', 'reel'],
+                      },
+                      {
+                        key: 'assess',
+                        label: isRtl ? 'التقييم والمسابقات' : 'Assessment & Quizzes',
+                        ids: ['questions', 'competition'],
+                      },
+                      {
+                        key: 'engage',
+                        label: isRtl ? 'التفاعل والألعاب' : 'Interactive & Games',
+                        ids: ['interactive', 'game', 'classroom-coach'],
+                      },
+                      {
+                        key: 'share',
+                        label: isRtl ? 'المشاركة والتصدير والسجل' : 'Exports & History',
+                        ids: ['downloads', 'audit', 'history'],
+                      },
+                    ] as const
+                  ).map((cluster) => {
+                    const clusterTabs = tabs.filter((t) =>
+                      (cluster.ids as readonly string[]).includes(t.id)
+                    );
+                    if (clusterTabs.length === 0) return null;
+                    return (
+                      <div key={cluster.key}>
+                        <div className="px-2 py-1 text-[10px] font-extrabold text-slate-500 dark:text-slate-400">
+                          {cluster.label}
+                        </div>
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-1">
+                          {clusterTabs.map((tab) => {
+                            const idx = tabs.findIndex((t) => t.id === tab.id);
+                            const isCurrent = tab.id === activeTab;
+                            return (
+                              <button
+                                key={tab.id}
+                                type="button"
+                                role="menuitem"
+                                onClick={() => {
+                                  setMenuOpen(false);
+                                  onSelectTab(tab.id);
+                                }}
+                                className={`flex items-center gap-2.5 px-3 py-2.5 sm:px-2.5 sm:py-2 min-h-[44px] sm:min-h-0 rounded-xl sm:rounded-lg text-start text-xs font-bold transition-colors ${
+                                  isCurrent
+                                    ? 'bg-[var(--brand-primary)] text-white'
+                                    : 'text-[#0B1F3A] dark:text-slate-200 hover:bg-[#F7F9FC] dark:hover:bg-slate-800'
+                                }`}
+                              >
+                                <span
+                                  className={`w-7 h-7 rounded-md flex items-center justify-center shrink-0 ${
+                                    isCurrent ? tab.iconBoxActive : tab.iconBoxIdle
+                                  }`}
+                                >
+                                  {tab.icon}
+                                </span>
+                                <span className="truncate flex-1">{tab.label}</span>
+                                <span
+                                  className={`text-[10px] font-mono-num tabular-nums shrink-0 ${
+                                    isCurrent ? 'text-white/75' : 'text-slate-400'
+                                  }`}
+                                >
+                                  {idx + 1}
+                                </span>
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    );
+                  })}
                 </div>
               </div>
             </>
@@ -194,7 +238,7 @@ export const WorkspaceQuickNavBar: React.FC<WorkspaceQuickNavBarProps> = ({
                   : `Previous: ${prevTab.label}`
                 : undefined
             }
-            className="inline-flex items-center justify-center gap-1 min-h-[36px] min-w-[36px] sm:min-h-0 sm:min-w-0 px-2 py-1 rounded-md text-[11px] font-bold text-[#0B1F3A] dark:text-slate-200 hover:bg-white dark:hover:bg-slate-700 disabled:opacity-35 disabled:cursor-not-allowed transition-colors whitespace-nowrap"
+            className="inline-flex items-center justify-center gap-1 min-h-[40px] min-w-[40px] sm:min-h-0 sm:min-w-0 px-2 py-1 rounded-md text-[11px] font-bold text-[#0B1F3A] dark:text-slate-200 hover:bg-white dark:hover:bg-slate-700 disabled:opacity-35 disabled:cursor-not-allowed transition-colors whitespace-nowrap"
           >
             {isRtl ? <ChevronRight className="w-4 h-4 sm:w-3.5 sm:h-3.5" /> : <ChevronLeft className="w-4 h-4 sm:w-3.5 sm:h-3.5" />}
             <span className="hidden md:inline">{isRtl ? 'السابق' : 'Prev'}</span>
@@ -211,7 +255,7 @@ export const WorkspaceQuickNavBar: React.FC<WorkspaceQuickNavBarProps> = ({
                   : `Next: ${nextTab.label}`
                 : undefined
             }
-            className="inline-flex items-center justify-center gap-1 min-h-[36px] min-w-[36px] sm:min-h-0 sm:min-w-0 px-2 py-1 rounded-md text-[11px] font-bold text-[#0B1F3A] dark:text-slate-200 hover:bg-white dark:hover:bg-slate-700 disabled:opacity-35 disabled:cursor-not-allowed transition-colors whitespace-nowrap"
+            className="inline-flex items-center justify-center gap-1 min-h-[40px] min-w-[40px] sm:min-h-0 sm:min-w-0 px-2 py-1 rounded-md text-[11px] font-bold text-[#0B1F3A] dark:text-slate-200 hover:bg-white dark:hover:bg-slate-700 disabled:opacity-35 disabled:cursor-not-allowed transition-colors whitespace-nowrap"
           >
             <span className="hidden md:inline">{isRtl ? 'التالي' : 'Next'}</span>
             {isRtl ? <ChevronLeft className="w-4 h-4 sm:w-3.5 sm:h-3.5" /> : <ChevronRight className="w-4 h-4 sm:w-3.5 sm:h-3.5" />}
@@ -223,7 +267,7 @@ export const WorkspaceQuickNavBar: React.FC<WorkspaceQuickNavBarProps> = ({
           disabled={!dirty || saving || autoSaving}
           onClick={onSave}
           title={isRtl ? 'حفظ سريع للتعديلات (Ctrl+S)' : 'Quick Save (Ctrl+S)'}
-          className={`inline-flex items-center justify-center gap-1.5 min-h-[40px] sm:min-h-0 px-3 py-1.5 rounded-lg text-xs font-bold transition-colors whitespace-nowrap shrink-0 ${
+          className={`inline-flex items-center justify-center gap-1.5 min-h-[44px] min-w-[44px] sm:min-h-0 sm:min-w-0 px-3 py-1.5 rounded-xl sm:rounded-lg text-xs font-bold transition-colors whitespace-nowrap shrink-0 ${
             dirty
               ? 'bg-[var(--brand-primary)] text-white hover:bg-[var(--brand-primary-hover)]'
               : 'border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-emerald-700 dark:text-emerald-400 cursor-default'

@@ -114,7 +114,8 @@ async function findByField(
 
   if (!res.ok) {
     const text = await res.text();
-    throw new Error(`تعذر الاستعلام من Firestore (${res.status}): ${text.slice(0, 180)}`);
+    console.error(`Firestore query failed (${res.status}):`, text.slice(0, 180));
+    throw new Error('تعذر التحقق من سجل المعلمين في قاعدة البيانات حاليًا.');
   }
 
   const rows = (await res.json()) as FirestoreRunQueryRow[];
@@ -321,7 +322,7 @@ export async function handleAdminCreateTeacher(req: AuthenticatedRequest, res: R
   } catch (err) {
     console.error('Admin create teacher API error:', err);
     res.status(500).json({
-      error: err instanceof Error ? err.message : 'حدث خطأ غير متوقع أثناء إضافة المعلم.',
+      error: 'حدث خطأ غير متوقع أثناء إضافة المعلم. يرجى المحاولة مرة أخرى.',
     });
   }
 }

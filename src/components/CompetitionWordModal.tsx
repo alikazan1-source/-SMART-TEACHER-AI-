@@ -851,6 +851,7 @@ export const CompetitionWordModal: React.FC<CompetitionWordModalProps> = ({
                     : 'Official Competition Word Preview'
                 }
                 srcDoc={previewHtml}
+                sandbox=""
                 className="w-full h-full border-0 bg-white"
               />
             </div>

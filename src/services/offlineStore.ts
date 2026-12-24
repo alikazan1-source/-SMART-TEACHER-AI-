@@ -1,5 +1,6 @@
 import type { LessonProject } from '../types/lesson';
 import { buildStandaloneInteractiveHtml } from './htmlExporter';
+import { scheduleIdleWork } from '../utils/libraryPerformance';
 
 const DB_NAME = 'smart_teacher_ai_offline_v2';
 const DB_VERSION = 2;
@@ -7,6 +8,39 @@ const STORE_PINNED = 'pinned_lessons';
 const STORE_LIBRARY = 'teacher_libraries';
 const STORE_OUTBOX = 'sync_outbox';
 const FALLBACK_PREFIX = 'smart_teacher_ai_offline_projects_v1_';
+
+const pendingLibraryCacheCancels = new Map<string, () => void>();
+
+function toCompactFallbackIndexEntry(p: LessonProject): LessonProject {
+  return {
+    id: p.id,
+    ownerId: p.ownerId,
+    title: p.title,
+    subject: p.subject,
+    stage: p.stage,
+    grade: p.grade,
+    semester: p.semester,
+    durationMinutes: p.durationMinutes,
+    studentLevel: p.studentLevel,
+    language: p.language,
+    lessonType: p.lessonType,
+    requestedSlides: p.requestedSlides,
+    interactivityLevel: p.interactivityLevel,
+    teachingStyle: p.teachingStyle,
+    status: p.status,
+    folderId: p.folderId,
+    scheduledSession: p.scheduledSession,
+    designConfig: p.designConfig,
+    isShared: p.isShared,
+    shareToken: p.shareToken,
+    indexSummary: p.indexSummary,
+    createdAt: p.createdAt,
+    updatedAt: p.updatedAt,
+    revisionCount: p.revisionCount,
+    isLightweightIndex: true,
+    isDemoSample: p.isDemoSample,
+  };
+}
 
 export interface OfflinePinnedLesson {
   key: string; // `${uid}::${projectId}`
@@ -121,15 +155,8 @@ export async function cacheTeacherLibraryOffline(uid: string, projects: LessonPr
   const merged = mergeIncomingWithExistingFull(projects, existing);
   const safeProjects = merged.map(stripNonCloneable);
   try {
-    // Store lightweight metadata slice in localStorage fallback so it never blows 5MB quota
-    const compactFallback = safeProjects.slice(0, 20).map((p) =>
-      p.isLightweightIndex
-        ? p
-        : {
-            ...p,
-            sourceFile: undefined,
-          }
-    );
+    // Store strictly lightweight index entries in localStorage fallback (~1KB each instead of full lesson payloads)
+    const compactFallback = safeProjects.slice(0, 30).map(toCompactFallbackIndexEntry);
     localStorage.setItem(`${FALLBACK_PREFIX}${uid}`, JSON.stringify(compactFallback));
   } catch {
     // Ignore localStorage quota limits when IndexedDB handles full library
@@ -150,6 +177,21 @@ export async function cacheTeacherLibraryOffline(uid: string, projects: LessonPr
       resolve();
     }
   });
+}
+
+/**
+ * Coalesces rapid library updates and runs IndexedDB + localStorage cache writes
+ * during browser idle time so low-end phones never drop frames while scrolling or filtering.
+ */
+export function scheduleTeacherLibraryOfflineCache(uid: string, projects: LessonProject[]): void {
+  const prevCancel = pendingLibraryCacheCancels.get(uid);
+  if (prevCancel) prevCancel();
+  const snapshot = projects.slice();
+  const cancel = scheduleIdleWork(() => {
+    pendingLibraryCacheCancels.delete(uid);
+    void cacheTeacherLibraryOffline(uid, snapshot);
+  }, 1500);
+  pendingLibraryCacheCancels.set(uid, cancel);
 }
 
 export async function upsertSingleCachedProjectOffline(

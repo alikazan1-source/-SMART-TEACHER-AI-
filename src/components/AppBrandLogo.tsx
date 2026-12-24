@@ -63,7 +63,7 @@ export const AppBrandLogo: React.FC<AppBrandLogoProps> = ({
   }
 
   const emblemSizeClass = isBanner
-    ? 'w-12 h-12 sm:w-14 sm:h-14 rounded-2xl'
+    ? 'w-10 h-10 sm:w-14 sm:h-14 rounded-xl sm:rounded-2xl'
     : variant === 'sidebar'
     ? 'w-10 h-10 rounded-xl'
     : 'w-11 h-11 rounded-xl';
@@ -102,7 +102,7 @@ export const AppBrandLogo: React.FC<AppBrandLogoProps> = ({
       <span
         className={`font-extrabold leading-none tracking-tight whitespace-nowrap ${
           isBanner
-            ? 'text-lg sm:text-[22px] bg-gradient-to-l from-white via-[#FBF5E6] to-[#E5C97B] bg-clip-text text-transparent'
+            ? 'text-[16px] sm:text-[22px] bg-gradient-to-l from-white via-[#FBF5E6] to-[#E5C97B] bg-clip-text text-transparent'
             : variant === 'sidebar'
             ? 'text-[15.5px] text-white'
             : 'text-[17px] sm:text-lg text-[#0B1F3A] dark:text-white'
@@ -110,10 +110,10 @@ export const AppBrandLogo: React.FC<AppBrandLogoProps> = ({
       >
         المعلّم الذكي
       </span>
-      <span className="flex items-center gap-1.5 mt-1">
+      <span className="flex items-center gap-1.5 mt-0.5 sm:mt-1">
         <span
-          className={`h-[1.5px] w-3.5 rounded-full shrink-0 ${
-            isLight ? 'bg-[#C6A253]' : 'bg-[#D8BA75]/80'
+          className={`h-[1.5px] w-3 sm:w-3.5 rounded-full shrink-0 ${
+            isLight ? 'bg-[var(--brand-accent-strong)] dark:bg-[var(--brand-accent)]' : 'bg-[var(--brand-accent)]/85'
           }`}
           aria-hidden="true"
         />
@@ -121,10 +121,10 @@ export const AppBrandLogo: React.FC<AppBrandLogoProps> = ({
           dir="ltr"
           className={`font-semibold uppercase leading-none whitespace-nowrap ${
             isBanner
-              ? 'text-[10px] sm:text-[11px] tracking-[0.2em] text-[#E5C97B]'
+              ? 'text-[9px] sm:text-[11px] tracking-[0.15em] sm:tracking-[0.2em] text-[var(--brand-accent)]'
               : variant === 'sidebar'
-              ? 'text-[9.5px] tracking-[0.16em] text-[#D8BA75]/90'
-              : 'text-[10px] tracking-[0.18em] text-[#9E782B] dark:text-[#D8BA75]'
+              ? 'text-[9.5px] tracking-[0.16em] text-[var(--brand-accent)]/90'
+              : 'text-[10px] tracking-[0.18em] text-[var(--brand-accent-strong)] dark:text-[var(--brand-accent)]'
           }`}
         >
           SMART TEACHER AI

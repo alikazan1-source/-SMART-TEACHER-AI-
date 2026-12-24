@@ -40,6 +40,7 @@ import type {
   TeacherMessageCategory,
   TeacherMessageRecord,
 } from '../types/lesson';
+import { BidiChatText, resolveChatTextDir } from './BidiChatText';
 
 interface GroupMessagesCenterProps {
   uid: string;
@@ -144,7 +145,7 @@ export const GroupMessagesCenter: React.FC<GroupMessagesCenterProps> = ({
   }, [uid]);
 
   useEffect(() => {
-    if (isDemoSession || !uid || uid === 'demo') {
+    if (isDemoSession || !uid || uid === 'demo' || !emailVerified) {
       setGroupMessages([]);
       setOfficialMessages([]);
       setLoadingGroup(false);
@@ -175,7 +176,7 @@ export const GroupMessagesCenter: React.FC<GroupMessagesCenterProps> = ({
       unsubGroup();
       unsubOfficial();
     };
-  }, [uid, isDemoSession]);
+  }, [uid, isDemoSession, emailVerified]);
 
   const unreadGroupCount = useMemo(
     () => groupMessages.filter((m) => m.senderUid !== uid && !readGroupIds.has(m.id)).length,
@@ -608,10 +609,13 @@ export const GroupMessagesCenter: React.FC<GroupMessagesCenterProps> = ({
             <Search className="w-3.5 h-3.5 text-slate-400 absolute top-1/2 -translate-y-1/2 start-3 pointer-events-none" />
             <input
               type="text"
+              dir={resolveChatTextDir(searchQuery, isRtl)}
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
               placeholder={isRtl ? 'بحث في الرسائل...' : 'Search messages...'}
-              className="w-full ps-8 pe-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs text-[#0B1F3A] dark:text-white placeholder:text-slate-400 focus:outline-none focus:border-[var(--brand-primary)]"
+              className={`w-full ps-8 pe-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs text-[#0B1F3A] dark:text-white placeholder:text-slate-400 focus:outline-none focus:border-[var(--brand-primary)] ${
+                resolveChatTextDir(searchQuery, isRtl) === 'rtl' ? 'text-right' : 'text-left'
+              }`}
             />
           </div>
         </div>
@@ -694,6 +698,7 @@ export const GroupMessagesCenter: React.FC<GroupMessagesCenterProps> = ({
                 <input
                   id="group-msg-subject"
                   type="text"
+                  dir={resolveChatTextDir(subject, isRtl)}
                   maxLength={180}
                   disabled={!canPost || sendingGroup}
                   value={subject}
@@ -703,7 +708,11 @@ export const GroupMessagesCenter: React.FC<GroupMessagesCenterProps> = ({
                       ? 'مثال: مشاركة نشاط تفاعلي ناجح لحصة اليوم'
                       : 'e.g., Sharing an engaging classroom activity idea'
                   }
-                  className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs text-[#0B1F3A] dark:text-white placeholder:text-slate-400 focus:outline-none focus:border-[var(--brand-primary)] disabled:opacity-50"
+                  className={`w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs text-[#0B1F3A] dark:text-white placeholder:text-slate-400 focus:outline-none focus:border-[var(--brand-primary)] disabled:opacity-50 ${
+                    resolveChatTextDir(subject, isRtl) === 'rtl'
+                      ? 'text-right chat-arabic-rtl'
+                      : 'text-left'
+                  }`}
                 />
               </div>
 
@@ -723,6 +732,7 @@ export const GroupMessagesCenter: React.FC<GroupMessagesCenterProps> = ({
                 <textarea
                   id="group-msg-body"
                   rows={6}
+                  dir={resolveChatTextDir(body, isRtl)}
                   maxLength={3000}
                   disabled={!canPost || sendingGroup}
                   value={body}
@@ -732,7 +742,11 @@ export const GroupMessagesCenter: React.FC<GroupMessagesCenterProps> = ({
                       ? 'اكتب رسالتك الجماعية لزملائك المعلمين هنا...'
                       : 'Write your group message to fellow teachers here...'
                   }
-                  className="w-full px-3 py-2.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs leading-relaxed text-[#0B1F3A] dark:text-white placeholder:text-slate-400 focus:outline-none focus:border-[var(--brand-primary)] disabled:opacity-50 resize-y"
+                  className={`w-full px-3 py-2.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs leading-relaxed text-[#0B1F3A] dark:text-white placeholder:text-slate-400 focus:outline-none focus:border-[var(--brand-primary)] disabled:opacity-50 resize-y ${
+                    resolveChatTextDir(body, isRtl) === 'rtl'
+                      ? 'text-right chat-arabic-rtl'
+                      : 'text-left'
+                  }`}
                 />
               </div>
 
@@ -883,7 +897,14 @@ export const GroupMessagesCenter: React.FC<GroupMessagesCenterProps> = ({
                             )}
                           </div>
 
-                          <h3 className="text-sm font-extrabold text-[#0B1F3A] dark:text-white leading-snug">
+                          <h3
+                            dir={resolveChatTextDir(msg.subject, isRtl)}
+                            className={`text-sm font-extrabold text-[#0B1F3A] dark:text-white leading-snug ${
+                              resolveChatTextDir(msg.subject, isRtl) === 'rtl'
+                                ? 'text-right chat-arabic-rtl'
+                                : 'text-left'
+                            }`}
+                          >
                             {msg.subject}
                           </h3>
                         </div>
@@ -955,9 +976,11 @@ export const GroupMessagesCenter: React.FC<GroupMessagesCenterProps> = ({
                         )}
                       </div>
 
-                      <p className="text-xs text-slate-700 dark:text-slate-200 leading-relaxed whitespace-pre-wrap">
-                        {msg.body}
-                      </p>
+                      <BidiChatText
+                        text={msg.body}
+                        defaultRtl={isRtl}
+                        className="text-xs text-slate-700 dark:text-slate-200"
+                      />
                     </article>
                   );
                 })}
@@ -1013,21 +1036,31 @@ export const GroupMessagesCenter: React.FC<GroupMessagesCenterProps> = ({
               <div className="grid grid-cols-1 md:grid-cols-12 gap-3">
                 <input
                   type="text"
+                  dir={resolveChatTextDir(officialSubject, isRtl)}
                   maxLength={180}
                   value={officialSubject}
                   onChange={(e) => setOfficialSubject(e.target.value)}
                   placeholder={isRtl ? 'عنوان التعميم أو المستجد...' : 'Broadcast title...'}
-                  className="md:col-span-5 px-3.5 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs text-[#0B1F3A] dark:text-white"
+                  className={`md:col-span-5 px-3.5 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs text-[#0B1F3A] dark:text-white ${
+                    resolveChatTextDir(officialSubject, isRtl) === 'rtl'
+                      ? 'text-right chat-arabic-rtl'
+                      : 'text-left'
+                  }`}
                 />
                 <input
                   type="text"
+                  dir={resolveChatTextDir(officialBody, isRtl)}
                   maxLength={4000}
                   value={officialBody}
                   onChange={(e) => setOfficialBody(e.target.value)}
                   placeholder={
                     isRtl ? 'نص الرسالة الإدارية لجميع المعلمين...' : 'Message body for all teachers...'
                   }
-                  className="md:col-span-5 px-3.5 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs text-[#0B1F3A] dark:text-white"
+                  className={`md:col-span-5 px-3.5 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs text-[#0B1F3A] dark:text-white ${
+                    resolveChatTextDir(officialBody, isRtl) === 'rtl'
+                      ? 'text-right chat-arabic-rtl'
+                      : 'text-left'
+                  }`}
                 />
                 <button
                   type="submit"
@@ -1093,7 +1126,14 @@ export const GroupMessagesCenter: React.FC<GroupMessagesCenterProps> = ({
                               </>
                             )}
                           </div>
-                          <h3 className="text-sm font-extrabold text-[#0B1F3A] dark:text-white">
+                          <h3
+                            dir={resolveChatTextDir(msg.subject, isRtl)}
+                            className={`text-sm font-extrabold text-[#0B1F3A] dark:text-white ${
+                              resolveChatTextDir(msg.subject, isRtl) === 'rtl'
+                                ? 'text-right chat-arabic-rtl'
+                                : 'text-left'
+                            }`}
+                          >
                             {msg.subject}
                           </h3>
                         </div>
@@ -1129,9 +1169,11 @@ export const GroupMessagesCenter: React.FC<GroupMessagesCenterProps> = ({
                           ))}
                       </div>
 
-                      <p className="text-xs text-slate-700 dark:text-slate-200 leading-relaxed whitespace-pre-wrap">
-                        {msg.body}
-                      </p>
+                      <BidiChatText
+                        text={msg.body}
+                        defaultRtl={isRtl}
+                        className="text-xs text-slate-700 dark:text-slate-200"
+                      />
                     </article>
                   );
                 })}

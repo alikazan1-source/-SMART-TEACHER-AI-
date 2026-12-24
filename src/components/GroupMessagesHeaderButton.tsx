@@ -82,7 +82,7 @@ export const GroupMessagesHeaderButton: React.FC<GroupMessagesHeaderButtonProps>
           ? 'الرسائل الجماعية'
           : 'Group Messages'
       }
-      className={`flex items-center justify-center gap-1.5 px-2.5 sm:px-3 min-h-[38px] sm:min-h-0 py-1.5 sm:py-2 rounded-lg border text-xs font-bold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+      className={`flex items-center justify-center gap-1.5 px-2.5 sm:px-3 min-h-[44px] min-w-[44px] sm:min-h-0 sm:min-w-0 py-1.5 sm:py-2 rounded-xl sm:rounded-lg border text-xs font-bold transition-colors whitespace-nowrap shrink-0 cursor-pointer active:scale-95 ${
         active
           ? 'bg-[#0B1F3A] text-white border-[#0B1F3A] dark:bg-slate-100 dark:text-slate-900 dark:border-slate-100'
           : 'bg-white dark:bg-slate-800 border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-700'

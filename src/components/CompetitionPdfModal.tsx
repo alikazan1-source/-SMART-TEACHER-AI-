@@ -870,6 +870,7 @@ export const CompetitionPdfModal: React.FC<CompetitionPdfModalProps> = ({
               <iframe
                 title={isRtl ? 'معاينة المسابقة الرسمية PDF' : 'Official Competition PDF Preview'}
                 srcDoc={previewHtml}
+                sandbox=""
                 className="w-full h-full border-0 bg-white"
               />
             </div>

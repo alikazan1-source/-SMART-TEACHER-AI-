@@ -3,9 +3,14 @@ import crypto from 'crypto';
 import express, { Request, Response, NextFunction } from 'express';
 import multer from 'multer';
 import path from 'path';
-import zlib from 'zlib';
 import { createServer as createViteServer } from 'vite';
 import { z } from 'zod';
+import {
+  ALLOWED_EXTENSIONS,
+  ALLOWED_MIME_TYPES,
+  BLOCKED_EXECUTABLE_EXTENSIONS,
+  prepareValidatedUploadFile,
+} from './server/lessonUploadParser';
 import {
   aiRateLimiter,
   AuthenticatedRequest,
@@ -15,6 +20,8 @@ import {
 } from './server/authMiddleware';
 import { handleAdminCreateTeacher } from './server/adminTeacherApi';
 import { registerAiStudioRoutes } from './server/aiStudioRoutes';
+import { registerAiSuiteRoutes } from './server/aiSuiteRoutes';
+import { DurableJobStore } from './server/jobPersistence';
 import { registerEmbedRoutes } from './server/embedRoutes';
 import { registerExportRoutes } from './server/exportRoutes';
 import { registerSlideMediaRoutes } from './server/slideMediaRoutes';
@@ -41,327 +48,16 @@ import type { NewProjectFormInput, SourceAnalysis } from './src/types/lesson';
 const PORT = Number(process.env.PORT) || 3000;
 const IS_PROD = process.env.NODE_ENV === 'production';
 
-// Strict security allowlist for lesson source uploads (explicitly blocks executables)
-const ALLOWED_MIME_TYPES = new Set([
-  'application/pdf',
-  'application/x-pdf',
-  'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
-  'image/png',
-  'image/x-png',
-  'image/jpeg',
-  'image/jpg',
-  'image/pjpeg',
-  'image/jfif',
-  'image/webp',
-  'image/heic',
-  'image/heif',
-  'image/heic-sequence',
-  'image/heif-sequence',
-  'image/gif',
-  'image/bmp',
-  'image/x-ms-bmp',
-  'image/avif',
-  'text/plain',
-  'text/markdown',
-]);
+// Upload validation, magic-byte MIME detection, DOCX extraction & filename normalization
+// are provided by ./server/lessonUploadParser.ts
 
-const ALLOWED_EXTENSIONS = new Set([
-  '.pdf',
-  '.docx',
-  '.png',
-  '.jpg',
-  '.jpeg',
-  '.jfif',
-  '.webp',
-  '.heic',
-  '.heif',
-  '.gif',
-  '.bmp',
-  '.avif',
-  '.txt',
-  '.md',
-]);
-
-const BLOCKED_EXECUTABLE_EXTENSIONS = new Set([
-  '.exe', '.sh', '.bat', '.cmd', '.com', '.msi', '.dll', '.js', '.mjs', '.cjs',
-  '.php', '.py', '.rb', '.pl', '.ps1', '.vbs', '.scr', '.apk', '.dmg', '.bin', '.jar',
-  '.html', '.htm', '.svg', '.zip', '.rar', '.7z', '.tar', '.gz',
-]);
-
-const HEIF_BRANDS = new Set(['heic', 'heix', 'hevc', 'hevx', 'mif1', 'msf1', 'heif', 'heim', 'heis', 'hevm', 'hevs']);
-
-function isPlainTextBuffer(buffer: Buffer): boolean {
-  if (buffer.length === 0) return false;
-  // Reject binary payloads containing NUL bytes masquerading as .txt / .md
-  const sampleLen = Math.min(buffer.length, 4096);
-  for (let i = 0; i < sampleLen; i++) {
-    if (buffer[i] === 0x00) return false;
-  }
-  return true;
-}
-
-/**
- * Inspects actual file magic bytes rather than trusting mobile filenames/extensions.
- * Handles CamScanner PDFs with leading BOM/whitespace, WhatsApp/Telegram images whose
- * extensions do not match their real encoding (e.g. WebP named .jpg), extensionless
- * Android picker files, and native iPhone/Samsung HEIC/HEIF camera images.
- * Returns a Gemini-compatible canonical MIME type or null if unsupported/unsafe.
- */
-function detectSafeMimeFromBuffer(
-  buffer: Buffer,
-  declaredMime: string,
-  ext: string
-): string | null {
-  if (!buffer || buffer.length < 2) return null;
-
-  // 1. PDF (%PDF- anywhere within the first 1024 bytes — supports mobile scanner headers/BOMs)
-  const pdfWindow = buffer.subarray(0, Math.min(buffer.length, 1024));
-  if (pdfWindow.indexOf('%PDF-') !== -1) {
-    return 'application/pdf';
-  }
-
-  // 2. PNG (89 50 4E 47 0D 0A 1A 0A)
-  if (
-    buffer.length >= 4 &&
-    buffer[0] === 0x89 &&
-    buffer[1] === 0x50 &&
-    buffer[2] === 0x4e &&
-    buffer[3] === 0x47
-  ) {
-    return 'image/png';
-  }
-
-  // 3. JPEG / JFIF (FF D8 FF)
-  if (buffer.length >= 3 && buffer[0] === 0xff && buffer[1] === 0xd8 && buffer[2] === 0xff) {
-    return 'image/jpeg';
-  }
-
-  // 4. WebP (RIFF....WEBP)
-  if (
-    buffer.length >= 12 &&
-    buffer.subarray(0, 4).toString('ascii') === 'RIFF' &&
-    buffer.subarray(8, 12).toString('ascii') === 'WEBP'
-  ) {
-    return 'image/webp';
-  }
-
-  // 5. HEIC / HEIF ISO BMFF container (....ftyp<brand>)
-  if (buffer.length >= 12 && buffer.subarray(4, 8).toString('ascii') === 'ftyp') {
-    const majorBrand = buffer.subarray(8, 12).toString('ascii').toLowerCase();
-    if (HEIF_BRANDS.has(majorBrand)) {
-      return majorBrand.startsWith('heif') || majorBrand === 'mif1' || majorBrand === 'msf1'
-        ? 'image/heif'
-        : 'image/heic';
-    }
-    // Also inspect compatible brands in the ftyp box
-    const boxSize = Math.min(buffer.length, Math.max(16, buffer.readUInt32BE(0)));
-    for (let offset = 16; offset + 4 <= Math.min(boxSize, 64); offset += 4) {
-      const brand = buffer.subarray(offset, offset + 4).toString('ascii').toLowerCase();
-      if (HEIF_BRANDS.has(brand)) {
-        return 'image/heic';
-      }
-    }
-  }
-
-  // 6. Microsoft Word (.docx) — verify PK ZIP signature and extract word/document.xml safely
-  if (
-    buffer.length >= 30 &&
-    buffer[0] === 0x50 &&
-    buffer[1] === 0x4b &&
-    buffer[2] === 0x03 &&
-    buffer[3] === 0x04 &&
-    (ext === '.docx' ||
-      (declaredMime || '').toLowerCase() ===
-        'application/vnd.openxmlformats-officedocument.wordprocessingml.document')
-  ) {
-    return 'application/vnd.openxmlformats-officedocument.wordprocessingml.document';
-  }
-
-  // 7. Plain text / Markdown (strictly only when declared as text or .txt/.md and free of NUL bytes)
-  const lowerMime = (declaredMime || '').toLowerCase();
-  if (
-    (ext === '.txt' || ext === '.md' || lowerMime === 'text/plain' || lowerMime === 'text/markdown') &&
-    isPlainTextBuffer(buffer)
-  ) {
-    return ext === '.md' || lowerMime === 'text/markdown' ? 'text/markdown' : 'text/plain';
-  }
-
-  return null;
-}
-
-/**
- * Safely extracts UTF-8 text from a .docx ZIP buffer (word/document.xml) using Node's built-in zlib
- * without executing any external code or accepting non-DOCX archives.
- */
-function extractDocxPlainText(buffer: Buffer): string | null {
-  try {
-    // Locate End of Central Directory (EOCD) signature 0x06054b50 from the end
-    const minOffset = Math.max(0, buffer.length - 65557);
-    let eocdOffset = -1;
-    for (let i = buffer.length - 22; i >= minOffset; i--) {
-      if (
-        buffer[i] === 0x50 &&
-        buffer[i + 1] === 0x4b &&
-        buffer[i + 2] === 0x05 &&
-        buffer[i + 3] === 0x06
-      ) {
-        eocdOffset = i;
-        break;
-      }
-    }
-    if (eocdOffset < 0) return null;
-
-    const cdSize = buffer.readUInt32LE(eocdOffset + 12);
-    const cdOffset = buffer.readUInt32LE(eocdOffset + 16);
-    if (cdOffset + cdSize > buffer.length) return null;
-
-    let pos = cdOffset;
-    const end = cdOffset + cdSize;
-    while (pos + 46 <= end) {
-      if (
-        buffer[pos] !== 0x50 ||
-        buffer[pos + 1] !== 0x4b ||
-        buffer[pos + 2] !== 0x01 ||
-        buffer[pos + 3] !== 0x02
-      ) {
-        break;
-      }
-      const compressionMethod = buffer.readUInt16LE(pos + 10);
-      const compressedSize = buffer.readUInt32LE(pos + 20);
-      const uncompressedSize = buffer.readUInt32LE(pos + 24);
-      const nameLen = buffer.readUInt16LE(pos + 28);
-      const extraLen = buffer.readUInt16LE(pos + 30);
-      const commentLen = buffer.readUInt16LE(pos + 32);
-      const localHeaderOffset = buffer.readUInt32LE(pos + 42);
-      const entryName = buffer.subarray(pos + 46, pos + 46 + nameLen).toString('utf8');
-      pos += 46 + nameLen + extraLen + commentLen;
-
-      if (entryName !== 'word/document.xml') continue;
-      // Guard against zip bombs (cap extracted XML at 4MB)
-      if (uncompressedSize > 4 * 1024 * 1024 || compressedSize > 4 * 1024 * 1024) {
-        return null;
-      }
-      if (localHeaderOffset + 30 > buffer.length) return null;
-      const localNameLen = buffer.readUInt16LE(localHeaderOffset + 26);
-      const localExtraLen = buffer.readUInt16LE(localHeaderOffset + 28);
-      const dataStart = localHeaderOffset + 30 + localNameLen + localExtraLen;
-      const dataEnd = dataStart + compressedSize;
-      if (dataEnd > buffer.length) return null;
-
-      const rawSlice = buffer.subarray(dataStart, dataEnd);
-      const xmlBuf =
-        compressionMethod === 0
-          ? rawSlice
-          : compressionMethod === 8
-          ? zlib.inflateRawSync(rawSlice, { maxOutputLength: 4 * 1024 * 1024 })
-          : null;
-      if (!xmlBuf) return null;
-
-      const xml = xmlBuf.toString('utf8');
-      const text = xml
-        .replace(/<w:p[^>]*>/g, '\n')
-        .replace(/<w:tab\/>/g, ' ')
-        .replace(/<w:br[^>]*\/>/g, '\n')
-        .replace(/<[^>]+>/g, '')
-        .replace(/&amp;/g, '&')
-        .replace(/&lt;/g, '<')
-        .replace(/&gt;/g, '>')
-        .replace(/&quot;/g, '"')
-        .replace(/&apos;/g, "'")
-        .replace(/\n{3,}/g, '\n\n')
-        .trim();
-      return text.length > 0 ? text.slice(0, 60000) : null;
-    }
-    return null;
-  } catch {
-    return null;
-  }
-}
-
-function prepareValidatedUploadFile(
-  rawName: string | undefined,
-  declaredMime: string | undefined,
-  buffer: Buffer
-): { ok: true; file: { originalname: string; mimetype: string; buffer: Buffer } } | { ok: false; error: string } {
-  const ext = path.extname(rawName || '').toLowerCase();
-  if (ext && BLOCKED_EXECUTABLE_EXTENSIONS.has(ext)) {
-    return { ok: false, error: 'الملفات التنفيذية غير مسموح برفعها لأسباب أمنية.' };
-  }
-  const detectedMime = detectSafeMimeFromBuffer(buffer, declaredMime || '', ext);
-  if (!detectedMime) {
-    const displayName = path.basename(rawName || 'ملف').slice(0, 80);
-    return {
-      ok: false,
-      error: `تعذر قراءة صيغة الملف (${displayName}). يرجى التأكد أنه ملف PDF أو Word (.docx) أو صورة (JPG / PNG / WEBP / HEIC) غير تالفة.`,
-    };
-  }
-  if (detectedMime === 'application/vnd.openxmlformats-officedocument.wordprocessingml.document') {
-    const extracted = extractDocxPlainText(buffer);
-    if (!extracted) {
-      const displayName = path.basename(rawName || 'مستند Word').slice(0, 80);
-      return {
-        ok: false,
-        error: `تعذر استخراج النص من ملف Word (${displayName}). تأكد أنه ملف DOCX غير محمي بكلمة مرور أو احفظه بصيغة PDF.`,
-      };
-    }
-    return {
-      ok: true,
-      file: {
-        originalname: normalizeUploadedFilename(rawName, 'text/plain'),
-        mimetype: 'text/plain',
-        buffer: Buffer.from(extracted, 'utf8'),
-      },
-    };
-  }
-  return {
-    ok: true,
-    file: {
-      originalname: normalizeUploadedFilename(rawName, detectedMime),
-      mimetype: detectedMime,
-      buffer,
-    },
-  };
-}
-
-function normalizeUploadedFilename(rawName: string | undefined, detectedMime: string): string {
-  let decoded = (rawName || '').trim();
-  // Multer decodes non-ASCII UTF-8 multipart filenames as latin1 by default
-  if (decoded && /[\u0080-\u00ff]/.test(decoded) && !/[\u0600-\u06FF]/.test(decoded)) {
-    try {
-      const utf8Attempt = Buffer.from(decoded, 'latin1').toString('utf8');
-      if (utf8Attempt && !utf8Attempt.includes('\uFFFD')) {
-        decoded = utf8Attempt;
-      }
-    } catch {
-      // Keep original if decoding fails
-    }
-  }
-  const base = path.basename(decoded || 'lesson_file').slice(0, 110);
-  if (path.extname(base)) return base;
-  const fallbackExt =
-    detectedMime === 'application/pdf'
-      ? '.pdf'
-      : detectedMime === 'image/png'
-      ? '.png'
-      : detectedMime === 'image/webp'
-      ? '.webp'
-      : detectedMime === 'image/heic'
-      ? '.heic'
-      : detectedMime === 'image/heif'
-      ? '.heif'
-      : detectedMime === 'text/markdown'
-      ? '.md'
-      : detectedMime === 'text/plain'
-      ? '.txt'
-      : '.jpg';
-  return `${base}${fallbackExt}`;
-}
+const MAX_UPLOAD_FILES = 10;
 
 const upload = multer({
   storage: multer.memoryStorage(),
   limits: {
     fileSize: 20 * 1024 * 1024, // 20 MB per file
-    files: 4,
+    files: MAX_UPLOAD_FILES,
   },
   fileFilter: (_req, file, cb) => {
     const ext = path.extname(file.originalname || '').toLowerCase();
@@ -530,7 +226,7 @@ async function startServer() {
   app.use((_req, res, next) => {
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
-    res.setHeader('Permissions-Policy', 'microphone=(), camera=(), geolocation=()');
+    res.setHeader('Permissions-Policy', 'microphone=(self), camera=(self), geolocation=()');
     next();
   });
 
@@ -728,7 +424,7 @@ async function startServer() {
     verifyFirebaseToken,
     aiRateLimiter(20, 10 * 60 * 1000),
     enforceTeacherDailyQuota('ai_op'),
-    upload.array('files', 4),
+    upload.array('files', MAX_UPLOAD_FILES),
     async (req: AuthenticatedRequest, res: Response) => {
       try {
         const uploadedFiles = (req.files as Express.Multer.File[]) || [];
@@ -793,7 +489,7 @@ async function startServer() {
     verifyFirebaseToken,
     aiRateLimiter(25, 10 * 60 * 1000),
     enforceTeacherDailyQuota('ai_op'),
-    upload.array('files', 4),
+    upload.array('files', MAX_UPLOAD_FILES),
     async (req: AuthenticatedRequest, res: Response) => {
       const uploadedFiles = (req.files as Express.Multer.File[]) || [];
       const metadataRaw = typeof req.body?.metadata === 'string' ? req.body.metadata : '{}';
@@ -926,7 +622,7 @@ async function startServer() {
           dataBase64: z.string().min(4).max(16_000_000),
         })
       )
-      .max(4)
+      .max(MAX_UPLOAD_FILES)
       .default([]),
   });
 
@@ -1010,7 +706,7 @@ async function startServer() {
   const chunkUploadSessions = new Map<string, ChunkUploadSession>();
   const CHUNK_SESSION_TTL_MS = 15 * 60 * 1000;
   const MAX_CHUNK_SESSIONS = 120;
-  const MAX_SESSION_BYTES = 24 * 1024 * 1024;
+  const MAX_SESSION_BYTES = 45 * 1024 * 1024;
   const MAX_CHUNKS_PER_FILE = 80;
 
   const pruneExpiredChunkSessions = () => {
@@ -1040,7 +736,7 @@ async function startServer() {
 
   const uploadChunkSchema = z.object({
     uploadId: z.string().regex(/^[a-zA-Z0-9_-]{8,64}$/),
-    fileIndex: z.coerce.number().int().min(0).max(3),
+    fileIndex: z.coerce.number().int().min(0).max(MAX_UPLOAD_FILES - 1),
     fileName: z.string().trim().min(1).max(180),
     mimeType: z.string().max(120).optional().default(''),
     chunkIndex: z.coerce.number().int().min(0).max(MAX_CHUNKS_PER_FILE - 1),
@@ -1160,7 +856,7 @@ async function startServer() {
 
   const analyzeChunkedSchema = z.object({
     uploadId: z.string().regex(/^[a-zA-Z0-9_-]{8,64}$/),
-    fileCount: z.coerce.number().int().min(1).max(4),
+    fileCount: z.coerce.number().int().min(1).max(MAX_UPLOAD_FILES),
     metadata: analyzeMetadataSchema.optional(),
   });
 
@@ -1354,23 +1050,16 @@ async function startServer() {
     errorStatus?: number;
   }
 
-  const analyzeJobs = new Map<string, AnalyzeJobRecord>();
   const ANALYZE_JOB_TTL_MS = 20 * 60 * 1000;
   const MAX_ANALYZE_JOBS = 80;
+  const analyzeJobs = new DurableJobStore<AnalyzeJobRecord>({
+    namespace: 'analyze_jobs',
+    ttlMs: ANALYZE_JOB_TTL_MS,
+    maxEntries: MAX_ANALYZE_JOBS,
+  });
 
   const pruneExpiredAnalyzeJobs = () => {
-    const now = Date.now();
-    for (const [id, job] of analyzeJobs.entries()) {
-      if (now - job.updatedAt > ANALYZE_JOB_TTL_MS) {
-        analyzeJobs.delete(id);
-      }
-    }
-    if (analyzeJobs.size > MAX_ANALYZE_JOBS) {
-      const oldest = Array.from(analyzeJobs.values()).sort((a, b) => a.updatedAt - b.updatedAt);
-      for (const j of oldest.slice(0, analyzeJobs.size - MAX_ANALYZE_JOBS)) {
-        analyzeJobs.delete(j.jobId);
-      }
-    }
+    analyzeJobs.prune();
   };
 
   const launchBackgroundAnalyzeJob = (params: {
@@ -1419,6 +1108,7 @@ async function startServer() {
           job.messageAr = evt.messageAr;
           job.messageEn = evt.messageEn;
           job.updatedAt = Date.now();
+          analyzeJobs.save(jobId, job);
         });
 
         if (params.uploadId) {
@@ -1439,6 +1129,7 @@ async function startServer() {
             sizeBytes: f.buffer.length,
           })),
         };
+        analyzeJobs.save(jobId, job);
         console.log(
           `[analyze-job:${jobId}] OK in ${((Date.now() - job.startedAt) / 1000).toFixed(1)}s | files=${params.validatedFiles.length} | tokens=${result.tokensUsed}`
         );
@@ -1454,6 +1145,7 @@ async function startServer() {
         job.error = mapped.message;
         job.errorStatus = mapped.status;
         job.updatedAt = Date.now();
+        analyzeJobs.save(jobId, job);
       }
     })();
 
@@ -1588,7 +1280,7 @@ async function startServer() {
     verifyFirebaseToken,
     aiRateLimiter(30, 10 * 60 * 1000),
     enforceTeacherDailyQuota('ai_op'),
-    upload.array('files', 4),
+    upload.array('files', MAX_UPLOAD_FILES),
     (req: AuthenticatedRequest, res: Response) => {
       const ownerUid = req.user?.uid;
       if (!ownerUid) {
@@ -1862,23 +1554,16 @@ async function startServer() {
     errorStatus?: number;
   }
 
-  const packageJobs = new Map<string, PackageJobRecord>();
   const PACKAGE_JOB_TTL_MS = 20 * 60 * 1000;
   const MAX_PACKAGE_JOBS = 80;
+  const packageJobs = new DurableJobStore<PackageJobRecord>({
+    namespace: 'package_jobs',
+    ttlMs: PACKAGE_JOB_TTL_MS,
+    maxEntries: MAX_PACKAGE_JOBS,
+  });
 
   const pruneExpiredPackageJobs = () => {
-    const now = Date.now();
-    for (const [id, job] of packageJobs.entries()) {
-      if (now - job.updatedAt > PACKAGE_JOB_TTL_MS) {
-        packageJobs.delete(id);
-      }
-    }
-    if (packageJobs.size > MAX_PACKAGE_JOBS) {
-      const oldest = Array.from(packageJobs.values()).sort((a, b) => a.updatedAt - b.updatedAt);
-      for (const j of oldest.slice(0, packageJobs.size - MAX_PACKAGE_JOBS)) {
-        packageJobs.delete(j.jobId);
-      }
-    }
+    packageJobs.prune();
   };
 
   app.post(
@@ -1928,6 +1613,7 @@ async function startServer() {
               job.messageAr = evt.messageAr;
               job.messageEn = evt.messageEn;
               job.updatedAt = Date.now();
+              packageJobs.save(jobId, job);
             }
           );
 
@@ -1937,6 +1623,7 @@ async function startServer() {
           job.messageEn = 'Lesson package generated successfully.';
           job.updatedAt = Date.now();
           job.result = result;
+          packageJobs.save(jobId, job);
           console.log(
             `[package-job:${jobId}] OK in ${((Date.now() - job.startedAt) / 1000).toFixed(1)}s | slides=${result.presentation?.slides?.length ?? 0} | tokens=${result.tokensUsed}`
           );
@@ -1952,6 +1639,7 @@ async function startServer() {
           job.error = mapped.message;
           job.errorStatus = mapped.status;
           job.updatedAt = Date.now();
+          packageJobs.save(jobId, job);
         }
       })();
 
@@ -2030,6 +1718,9 @@ async function startServer() {
   // Modular AI Studio generation routes (presentations, visuals, competitions, games, reels, audio, assistant)
   registerAiStudioRoutes(app, { generatePackageSchema, formatAiError });
 
+  // New AI Teacher Suite routes (Vision Worksheet Grading, 3-Tier Differentiation, Parent Summary Card, Voice-to-Lesson)
+  registerAiSuiteRoutes(app, { formatAiError });
+
   // External open-source icons (Iconify) & title-matched educational photos (Openverse + Wikimedia)
   registerSlideMediaRoutes(app);
 
@@ -2044,7 +1735,7 @@ async function startServer() {
         return;
       }
       if (err.code === 'LIMIT_FILE_COUNT') {
-        res.status(400).json({ error: 'يمكن رفع 4 ملفات كحد أقصى في المرة الواحدة.' });
+        res.status(400).json({ error: 'يمكن رفع 10 صور أو ملفات كحد أقصى في المرة الواحدة.' });
         return;
       }
       if (err.code === 'LIMIT_UNEXPECTED_FILE') {
@@ -2054,8 +1745,21 @@ async function startServer() {
       res.status(400).json({ error: `تعذر استلام الملف من الجهاز (${err.code}). يرجى المحاولة مرة أخرى.` });
       return;
     }
+    if (err instanceof SyntaxError && 'body' in err) {
+      res.status(400).json({ error: 'صيغة البيانات المرسلة (JSON) غير صالحة.' });
+      return;
+    }
     if (err instanceof Error) {
-      res.status(400).json({ error: err.message });
+      const safeUploadErrors = new Set([
+        'الملفات التنفيذية غير مسموح برفعها لأسباب أمنية.',
+        'نوع الملف غير مدعوم. يُسمح فقط بملفات PDF وصور صفحات الكتاب (JPG / PNG / WEBP / HEIC) والمستندات النصية.',
+      ]);
+      if (safeUploadErrors.has(err.message)) {
+        res.status(400).json({ error: err.message });
+        return;
+      }
+      console.error('Unhandled server middleware error:', err);
+      res.status(500).json({ error: 'حدث خطأ غير متوقع في الخادم.' });
       return;
     }
     res.status(500).json({ error: 'حدث خطأ غير متوقع في الخادم.' });

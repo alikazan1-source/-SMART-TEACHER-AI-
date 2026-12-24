@@ -62,6 +62,27 @@ function getPlatformAccent(
         borderClass: 'border-orange-200 dark:border-orange-800/70 bg-orange-50/70 dark:bg-orange-950/30',
         badgeTextClass: 'text-orange-700 dark:text-orange-300',
       };
+    case 'nvidia':
+      return {
+        iconClass: 'text-lime-700 dark:text-lime-400',
+        textClass: 'text-lime-950 dark:text-lime-200',
+        borderClass: 'border-lime-300 dark:border-lime-800/70 bg-lime-50/70 dark:bg-lime-950/30',
+        badgeTextClass: 'text-lime-800 dark:text-lime-300',
+      };
+    case 'cohere':
+      return {
+        iconClass: 'text-teal-700 dark:text-teal-400',
+        textClass: 'text-teal-950 dark:text-teal-200',
+        borderClass: 'border-teal-300 dark:border-teal-800/70 bg-teal-50/70 dark:bg-teal-950/30',
+        badgeTextClass: 'text-teal-800 dark:text-teal-300',
+      };
+    case 'mistral':
+      return {
+        iconClass: 'text-amber-600 dark:text-amber-400',
+        textClass: 'text-amber-900 dark:text-amber-200',
+        borderClass: 'border-amber-200 dark:border-amber-800/70 bg-amber-50/70 dark:bg-amber-950/30',
+        badgeTextClass: 'text-amber-700 dark:text-amber-300',
+      };
     case 'openrouter':
       return {
         iconClass: 'text-violet-600 dark:text-violet-400',
@@ -105,10 +126,12 @@ function formatClock(iso: string | undefined, lang: AppLanguage): string {
 
 function buildFallbackAgents(platform: ServerAiPlatformSnapshot | null): ServerAiAgentOption[] {
   const providers = platform?.providers || [];
-  const isProvConfigured = (id: 'gemini' | 'groq' | 'openrouter' | 'openai') =>
-    Boolean(providers.find((p) => p.id === id)?.configured);
-  const isProvCooldown = (id: 'gemini' | 'groq' | 'openrouter' | 'openai') =>
-    Boolean(providers.find((p) => p.id === id)?.inCooldown);
+  const isProvConfigured = (
+    id: 'gemini' | 'groq' | 'nvidia' | 'cohere' | 'mistral' | 'openrouter' | 'openai'
+  ) => Boolean(providers.find((p) => p.id === id)?.configured);
+  const isProvCooldown = (
+    id: 'gemini' | 'groq' | 'nvidia' | 'cohere' | 'mistral' | 'openrouter' | 'openai'
+  ) => Boolean(providers.find((p) => p.id === id)?.inCooldown);
   const anyConfigured = (platform?.configuredCount ?? 0) > 0 || isProvConfigured('gemini');
 
   return [
@@ -154,11 +177,47 @@ function buildFallbackAgents(platform: ServerAiPlatformSnapshot | null): ServerA
       shortName: 'Groq',
       labelAr: 'Groq · بديل فائق السرعة',
       labelEn: 'Groq · High-Speed Backup',
-      descriptionAr: 'توليد نصي سريع عبر Llama 3.3 70B',
-      descriptionEn: 'Fast text generation via Llama 3.3 70B',
-      modelHint: 'llama-3.3-70b-versatile',
+      descriptionAr: 'توليد نصي فائق السرعة عبر نماذج Groq المتاحة',
+      descriptionEn: 'Ultra-fast text generation via active Groq models',
+      modelHint: 'openai/gpt-oss-120b',
       available: isProvConfigured('groq'),
       inCooldown: isProvCooldown('groq'),
+    },
+    {
+      id: 'nvidia',
+      providerId: 'nvidia',
+      shortName: 'NVIDIA NIM',
+      labelAr: 'NVIDIA NIM · مجاني بدون بطاقة',
+      labelEn: 'NVIDIA NIM · Free No-Card',
+      descriptionAr: 'نماذج قوية ومجانية بدون بطاقة بنكية (Llama 3.3 70B و Qwen)',
+      descriptionEn: 'Free no-credit-card open models (Llama 3.3 70B & Qwen)',
+      modelHint: 'meta/llama-3.3-70b-instruct',
+      available: isProvConfigured('nvidia'),
+      inCooldown: isProvCooldown('nvidia'),
+    },
+    {
+      id: 'cohere',
+      providerId: 'cohere',
+      shortName: 'Cohere',
+      labelAr: 'Cohere · مجاني وعربي متقن',
+      labelEn: 'Cohere · Free Trial · Strong Arabic',
+      descriptionAr: 'مفتاح تجريبي مجاني بدون بطاقة بنكية مع إتقان عالٍ للغة العربية',
+      descriptionEn: 'Free no-card trial key with strong Arabic educational writing',
+      modelHint: 'command-a-03-2025',
+      available: isProvConfigured('cohere'),
+      inCooldown: isProvCooldown('cohere'),
+    },
+    {
+      id: 'mistral',
+      providerId: 'mistral',
+      shortName: 'Mistral AI',
+      labelAr: 'Mistral AI · بديل عربي قوي',
+      labelEn: 'Mistral AI · Strong Multilingual',
+      descriptionAr: 'توليد تعليمي مجاني متقن للغة العربية والإنجليزية والفرنسية',
+      descriptionEn: 'Free multilingual generation strong in Arabic, English, and French',
+      modelHint: 'mistral-small-latest',
+      available: isProvConfigured('mistral'),
+      inCooldown: isProvCooldown('mistral'),
     },
     {
       id: 'openrouter',
@@ -577,7 +636,9 @@ export const AiPlatformIndicator: React.FC<AiPlatformIndicatorProps> = ({
                       >
                         {agent.id === 'auto' ? (
                           <Sparkles className="w-3.5 h-3.5 text-[#A58032] dark:text-[#D8BA75] shrink-0" />
-                        ) : agent.id === 'gemini_lite' || agent.id === 'groq' ? (
+                        ) : agent.id === 'gemini_lite' ||
+                          agent.id === 'groq' ||
+                          agent.id === 'nvidia' ? (
                           <Zap className="w-3.5 h-3.5 text-amber-500 shrink-0" />
                         ) : (
                           <Cpu className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400 shrink-0" />

@@ -27,19 +27,42 @@ export function registerEmbedRoutes(app: Express): void {
 
         const controller = new AbortController();
         const timer = setTimeout(() => controller.abort(), 7000);
-        let response: globalThis.Response;
+        let response: globalThis.Response | null = null;
         try {
-          response = await fetch(oembedEndpoint, {
-            method: 'GET',
-            headers: { Accept: 'application/json' },
-            signal: controller.signal,
-            redirect: 'follow',
-          });
+          let targetUrl = oembedEndpoint;
+          for (let hop = 0; hop <= 2; hop++) {
+            const attempt = await fetch(targetUrl, {
+              method: 'GET',
+              headers: { Accept: 'application/json' },
+              signal: controller.signal,
+              redirect: 'manual',
+            });
+            if (attempt.status >= 300 && attempt.status < 400) {
+              const loc = attempt.headers.get('location');
+              if (!loc || hop === 2) {
+                response = null;
+                break;
+              }
+              const nextParsed = new URL(loc, targetUrl);
+              const nextHost = nextParsed.hostname.toLowerCase();
+              if (
+                nextParsed.protocol !== 'https:' ||
+                (nextHost !== 'wordwall.net' && nextHost !== 'www.wordwall.net')
+              ) {
+                response = null;
+                break;
+              }
+              targetUrl = nextParsed.toString();
+              continue;
+            }
+            response = attempt;
+            break;
+          }
         } finally {
           clearTimeout(timer);
         }
 
-        if (!response.ok) {
+        if (!response || !response.ok) {
           res.status(422).json({
             error:
               'تعذر قراءة رابط التضمين لهذا النشاط من Wordwall (قد يكون خاصًا). يرجى نسخ كود التضمين (</> Embed) من Wordwall ولصقه هنا مباشرة.',

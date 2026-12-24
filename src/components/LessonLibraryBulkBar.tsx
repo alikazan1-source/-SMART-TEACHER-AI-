@@ -205,15 +205,24 @@ export const LessonLibraryBulkBar: React.FC<LessonLibraryBulkBarProps> = ({
           </>
         )}
 
-        {/* Print Bulk QR Badges */}
+        {/* Batch Generate & Print Student QR Code Badges */}
         <button
           type="button"
           disabled={isBusy || count === 0}
           onClick={onOpenBulkQrBadges}
-          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white/10 hover:bg-white/15 border border-white/15 text-white text-xs font-bold transition-colors disabled:opacity-45 whitespace-nowrap"
+          className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-[#C6A253] hover:bg-[#b59142] text-[#0B1F3A] text-xs font-extrabold shadow-xs transition-all active:scale-[0.98] disabled:opacity-45 whitespace-nowrap cursor-pointer"
+          title={
+            isRtl
+              ? 'توليد وطباعة بطاقات رموز QR للطلاب مباشرة للدروس المحددة'
+              : 'Batch generate and print student QR code badges for selected lessons'
+          }
         >
-          <QrCode className="w-3.5 h-3.5 text-[#E5C67E]" />
-          <span>{isRtl ? 'طباعة بطاقات QR' : 'Print QR Badges'}</span>
+          <QrCode className="w-3.5 h-3.5 shrink-0" />
+          <span>
+            {isRtl
+              ? `بطاقات QR للطلاب${count > 0 ? ` (${count})` : ''}`
+              : `Student QR Badges${count > 0 ? ` (${count})` : ''}`}
+          </span>
         </button>
 
         {/* Export Selected Summaries PDF */}

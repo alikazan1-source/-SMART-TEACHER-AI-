@@ -9,7 +9,7 @@ const SENSITIVE_KEY_PATTERN =
   /api[-_]?key|token|secret|password|authorization|x-firebase-auth|cookie|credential/i;
 
 const SECRET_VALUE_PATTERN =
-  /\b(AIza[0-9A-Za-z\-_]{20,}|sk-[0-9A-Za-z\-_]{16,}|gsk_[0-9A-Za-z\-_]{16,}|eyJ[0-9A-Za-z\-_]+\.[0-9A-Za-z\-_]+\.[0-9A-Za-z\-_]+)\b/g;
+  /\b(AIza[0-9A-Za-z\-_]{20,}|sk-[0-9A-Za-z\-_]{16,}|gsk_[0-9A-Za-z\-_]{16,}|nvapi-[0-9A-Za-z\-_]{16,}|eyJ[0-9A-Za-z\-_]+\.[0-9A-Za-z\-_]+\.[0-9A-Za-z\-_]+)\b/g;
 
 export function redactString(input: string): string {
   return input.replace(SECRET_VALUE_PATTERN, '[REDACTED]').slice(0, 600);

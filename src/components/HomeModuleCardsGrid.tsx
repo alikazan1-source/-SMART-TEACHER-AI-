@@ -272,17 +272,17 @@ export const HomeModuleCardsGrid: React.FC<HomeModuleCardsGridProps> = ({
     <section className="space-y-4">
       {/* Active Lesson Selector, Category Filter & Readiness Bar */}
       <div
-        className={`app-surface-card rounded-2xl p-5 space-y-4 transition-[opacity,transform,border-color,background-color] duration-300 ease-out motion-reduce:transition-none motion-reduce:opacity-100 motion-reduce:translate-y-0 ${
+        className={`app-surface-card rounded-2xl p-4 sm:p-5 space-y-4 transition-[opacity,transform,border-color,background-color] duration-300 ease-out motion-reduce:transition-none motion-reduce:opacity-100 motion-reduce:translate-y-0 ${
           cardsEntered ? 'opacity-100 translate-y-0' : 'opacity-0 translate-y-2'
         }`}
       >
-        <div className="flex flex-wrap items-center justify-between gap-4">
-          <div className="space-y-1 min-w-0">
+        <div className="flex flex-col sm:flex-row sm:flex-wrap sm:items-center sm:justify-between gap-3.5 sm:gap-4">
+          <div className="space-y-1.5 min-w-0">
             <p className="text-[11px] font-bold text-[var(--brand-accent-strong)] dark:text-[var(--brand-accent)]">
               {isRtl ? 'بوابة مكونات الدرس المفتوح · معاينة فورية' : 'Active Lesson Module Hub · Instant Preview'}
             </p>
-            <div className="flex flex-wrap items-center gap-2.5">
-              <h2 className="text-base sm:text-lg font-extrabold text-[#0B1F3A] dark:text-white truncate max-w-md">
+            <div className="flex flex-col sm:flex-row sm:flex-wrap sm:items-center gap-2 sm:gap-2.5">
+              <h2 className="text-base sm:text-lg font-extrabold text-[#0B1F3A] dark:text-white truncate max-w-full sm:max-w-md">
                 {focusedProject.title}
               </h2>
               {projects.length > 1 && (
@@ -291,7 +291,7 @@ export const HomeModuleCardsGrid: React.FC<HomeModuleCardsGridProps> = ({
                   disabled={showSpinnerOverlay}
                   onChange={(e) => onSelectFocusedProject(e.target.value)}
                   aria-label={isRtl ? 'تبديل الدرس المعروض' : 'Switch focused lesson'}
-                  className="px-3 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-[#F4F6FA] dark:bg-slate-950 text-xs font-bold text-[#0B1F3A] dark:text-slate-100 max-w-[230px] truncate disabled:opacity-60"
+                  className="w-full sm:w-auto min-h-[42px] sm:min-h-0 px-3 py-2 sm:py-1.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-[#F4F6FA] dark:bg-slate-950 text-xs font-bold text-[#0B1F3A] dark:text-slate-100 sm:max-w-[230px] truncate disabled:opacity-60 touch-manipulation"
                 >
                   {projects.map((p) => (
                     <option key={p.id} value={p.id}>
@@ -303,18 +303,18 @@ export const HomeModuleCardsGrid: React.FC<HomeModuleCardsGridProps> = ({
             </div>
           </div>
 
-          <div className="flex flex-wrap items-center gap-4">
+          <div className="flex flex-col sm:flex-row sm:flex-wrap sm:items-center gap-3 sm:gap-4 w-full sm:w-auto">
             {onGenerateAllMissing && canDirectGenerate && missingGeneratableIds.length > 0 && (
               <button
                 type="button"
                 disabled={showSpinnerOverlay}
                 onClick={() => void onGenerateAllMissing(focusedProject, missingGeneratableIds)}
-                className="inline-flex items-center gap-2 px-3.5 py-2 rounded-xl bg-[var(--brand-primary)] hover:bg-[var(--brand-primary-hover)] text-white text-xs font-bold transition-colors disabled:opacity-60 whitespace-nowrap shrink-0"
+                className="w-full sm:w-auto min-h-[44px] sm:min-h-0 inline-flex items-center justify-center gap-2 px-4 sm:px-3.5 py-2.5 sm:py-2 rounded-xl bg-[var(--brand-primary)] hover:bg-[var(--brand-primary-hover)] text-white text-xs font-extrabold active:scale-[0.98] transition-all disabled:opacity-60 whitespace-nowrap shrink-0 touch-manipulation cursor-pointer"
               >
                 {showSpinnerOverlay ? (
-                  <Loader2 className="w-3.5 h-3.5 animate-spin text-[var(--brand-accent)]" />
+                  <Loader2 className="w-4 h-4 sm:w-3.5 sm:h-3.5 animate-spin text-[var(--brand-accent)]" />
                 ) : (
-                  <RefreshCw className="w-3.5 h-3.5 text-[var(--brand-accent)]" />
+                  <RefreshCw className="w-4 h-4 sm:w-3.5 sm:h-3.5 text-[var(--brand-accent)]" />
                 )}
                 <span>
                   {showSpinnerOverlay
@@ -328,7 +328,7 @@ export const HomeModuleCardsGrid: React.FC<HomeModuleCardsGridProps> = ({
               </button>
             )}
 
-            <div className="min-w-[210px] space-y-1.5">
+            <div className="w-full sm:w-auto sm:min-w-[210px] space-y-1.5">
               <div className="flex items-center justify-between text-xs gap-3">
                 <span className="font-bold text-[#0B1F3A] dark:text-slate-200">
                   {isRtl ? 'جاهزية مكونات الدرس' : 'Module Readiness'}
@@ -348,7 +348,7 @@ export const HomeModuleCardsGrid: React.FC<HomeModuleCardsGridProps> = ({
         </div>
 
         {/* Clean Segmented Category Filter for effortless scanning */}
-        <div className="pt-3 border-t border-slate-100 dark:border-slate-800/80 flex items-center gap-1.5 overflow-x-auto no-scrollbar">
+        <div className="pt-3 border-t border-slate-100 dark:border-slate-800/80 flex items-center gap-1.5 overflow-x-auto no-scrollbar -mx-1 px-1">
           {categoryFilters.map((f) => {
             const active = categoryFilter === f.id;
             return (
@@ -356,10 +356,10 @@ export const HomeModuleCardsGrid: React.FC<HomeModuleCardsGridProps> = ({
                 key={f.id}
                 type="button"
                 onClick={() => setCategoryFilter(f.id)}
-                className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-all whitespace-nowrap shrink-0 ${
+                className={`min-h-[40px] sm:min-h-0 px-3.5 sm:px-3 py-2 sm:py-1.5 rounded-lg text-xs font-bold active:scale-[0.98] transition-all whitespace-nowrap shrink-0 touch-manipulation cursor-pointer ${
                   active
                     ? 'bg-[#0B1F3A] dark:bg-slate-800 text-white dark:text-[var(--brand-accent)] shadow-xs'
-                    : 'text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800/60 hover:text-[#0B1F3A] dark:hover:text-white'
+                    : 'text-slate-600 dark:text-slate-400 bg-slate-50/80 dark:bg-slate-800/40 sm:bg-transparent hover:bg-slate-100 dark:hover:bg-slate-800/60 hover:text-[#0B1F3A] dark:hover:text-white'
                 }`}
               >
                 {f.label}
@@ -586,7 +586,7 @@ export const HomeModuleCardsGrid: React.FC<HomeModuleCardsGridProps> = ({
                           e.stopPropagation();
                           void onGenerateModule?.(focusedProject, mod.id);
                         }}
-                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-[var(--brand-primary)] hover:bg-[var(--brand-primary-hover)] text-white text-[11px] font-bold transition-[background-color,transform] duration-150 hover:scale-[1.03] active:scale-[0.97] whitespace-nowrap shrink-0"
+                        className="inline-flex items-center justify-center gap-1 min-h-[38px] sm:min-h-0 px-3.5 sm:px-2.5 py-2 sm:py-1 rounded-lg sm:rounded-md bg-[var(--brand-primary)] hover:bg-[var(--brand-primary-hover)] text-white text-xs sm:text-[11px] font-bold transition-[background-color,transform] duration-150 hover:scale-[1.03] active:scale-[0.97] whitespace-nowrap shrink-0 touch-manipulation cursor-pointer"
                       >
                         <span>{isRtl ? 'توليد الآن' : 'Generate'}</span>
                       </button>

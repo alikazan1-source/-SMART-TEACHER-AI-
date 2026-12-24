@@ -16,16 +16,8 @@ import {
 } from '../src/services/slideVisualGenerator';
 import { autoEnrichSlidesWithExternalMedia } from './slideMediaService';
 import {
-  generateWithBackupProviders,
-  getRequestPreferredAiAgent,
-  hasConfiguredBackupProviders,
-  isBackupProviderConfigured,
-  recordAiProviderExecution,
-} from './aiFailoverProvider';
-import {
   SHIA_TWELVER_EDITORIAL_DIRECTIVE,
   enforceTwelverSalutation,
-  expandPropheticAbbreviationForTts,
 } from '../src/services/islamicSalutationGuard';
 import {
   BLOOM_RECOMMENDED_SECONDS,
@@ -35,6 +27,37 @@ import {
   sanitizeCompetitionQuestionForStandards,
   stripCompetitionReferenceDocumentMentions,
 } from '../src/services/competitionStandards';
+import {
+  generateWithBackupProviders,
+  hasConfiguredBackupProviders,
+} from './aiFailoverProvider';
+import {
+  FALLBACK_MODEL_NAME,
+  MODEL_NAME,
+  generateWithHedgedFallback,
+  generateWithResilience,
+  getAIClient,
+  getGeminiRuntimeStatus,
+  isDailyQuotaError,
+  isGeminiModelInCooldown,
+  isModelDailyQuotaExhausted,
+  isModelInCooldown,
+  isQuotaError,
+  isServiceUnavailableError,
+  isTransientApiError,
+  parseJsonSafe,
+  parseQuotaRetryMs,
+  recordGeminiModelFailure,
+  recordModelFailureCooldown,
+  repairMalformedJson,
+  resetGeminiModelCooldownsForTest,
+  runFallbackChain,
+  runWithBackupFailover,
+  thinkingConfigFor,
+  triggerPrimaryCooldown,
+  withCallTimeout,
+  withRetry,
+} from './geminiCore';
 import type {
   AssessmentPurpose,
   CompetitionBloomLevel,
@@ -71,644 +94,30 @@ import type {
   SourceAnalysis,
 } from '../src/types/lesson';
 
-const MODEL_NAME = 'gemini-4-hydrogen';
-const FALLBACK_MODEL_NAME = 'gemini-3.5-flash-lite';
-const OVERFLOW_FALLBACK_MODELS = [FALLBACK_MODEL_NAME] as const;
-
-// Per-model cooldown tracker: prevents wasting latency on a model that just returned
-// 429 daily quota exhaustion (1–4h) or 503 high-demand congestion (8–20s).
-const modelCooldownUntil = new Map<string, number>();
-const dailyQuotaExhaustedUntil = new Map<string, number>();
-
-function isModelInCooldown(model: string): boolean {
-  const until = modelCooldownUntil.get(model) || 0;
-  if (until <= Date.now()) {
-    modelCooldownUntil.delete(model);
-    return false;
-  }
-  return true;
-}
-
-function isModelDailyQuotaExhausted(model: string): boolean {
-  const until = dailyQuotaExhaustedUntil.get(model) || 0;
-  if (until <= Date.now()) {
-    dailyQuotaExhaustedUntil.delete(model);
-    return false;
-  }
-  return true;
-}
-
-function setModelCooldown(model: string, durationMs: number): void {
-  const nextUntil = Date.now() + durationMs;
-  const current = modelCooldownUntil.get(model) || 0;
-  if (nextUntil > current) {
-    modelCooldownUntil.set(model, nextUntil);
-  }
-}
-
-export function isGeminiModelInCooldown(model: string): boolean {
-  return isModelInCooldown(model) || isModelDailyQuotaExhausted(model);
-}
-
-export function resetGeminiModelCooldownsForTest(): void {
-  modelCooldownUntil.clear();
-  dailyQuotaExhaustedUntil.clear();
-}
-
-function thinkingConfigFor(model: string, preferred: 'minimal' | 'low'): Record<string, unknown> {
-  // gemini-4-hydrogen only supports LOW+ thinking (MINIMAL throws 400 INVALID_ARGUMENT).
-  if (model === MODEL_NAME) {
-    return { thinkingConfig: { thinkingLevel: ThinkingLevel.LOW } };
-  }
-  if (model === FALLBACK_MODEL_NAME) {
-    return {
-      thinkingConfig: {
-        thinkingLevel: preferred === 'minimal' ? ThinkingLevel.MINIMAL : ThinkingLevel.LOW,
-      },
-    };
-  }
-  // Overflow 3.5 models omit thinkingConfig for maximum speed & compatibility.
-  return {};
-}
-
-function getAIClient(): GoogleGenAI {
-  const apiKey = process.env.GEMINI_API_KEY;
-  if (!apiKey) {
-    throw new Error('GEMINI_API_KEY is not configured on the server.');
-  }
-  const client = new GoogleGenAI({
-    apiKey,
-    httpOptions: {
-      headers: {
-        'User-Agent': 'aistudio-build',
-      },
-    },
-  });
-
-  // Automatically enforce Twelver Shia salutation rules across every Gemini text/JSON request & response
-  const rawGenerateContent = client.models.generateContent.bind(client.models);
-  client.models.generateContent = (async (params: Parameters<typeof rawGenerateContent>[0]) => {
-    const config = params?.config ? { ...params.config } : {};
-    const modalities = (config as { responseModalities?: string[] }).responseModalities;
-    const isMediaOnly =
-      Array.isArray(modalities) &&
-      (modalities.includes('AUDIO') || modalities.includes('IMAGE')) &&
-      !modalities.includes('TEXT');
-
-    if (!isMediaOnly) {
-      const existingSys = config.systemInstruction;
-      if (typeof existingSys === 'string') {
-        if (!existingSys.includes('المذهب الشيعي الإثني عشري')) {
-          config.systemInstruction = `${existingSys}\n\n${SHIA_TWELVER_EDITORIAL_DIRECTIVE}`;
-        }
-      } else if (!existingSys) {
-        config.systemInstruction = SHIA_TWELVER_EDITORIAL_DIRECTIVE;
-      }
-    }
-
-    const res = await rawGenerateContent({ ...params, config });
-    if (res && typeof res === 'object' && !isMediaOnly) {
-      return new Proxy(res, {
-        get(target, prop, receiver) {
-          if (prop === 'text') {
-            const rawText = Reflect.get(target, 'text', receiver);
-            return typeof rawText === 'string' ? enforceTwelverSalutation(rawText) : rawText;
-          }
-          const value = Reflect.get(target, prop, receiver);
-          return typeof value === 'function' ? value.bind(target) : value;
-        },
-      });
-    }
-    return res;
-  }) as typeof client.models.generateContent;
-
-  return client;
-}
-
-// Dedicated module-scope v1beta client for Gemini 3.8 TTS (speechMetadata & speechConfig require v1beta)
-let cachedTtsClient: GoogleGenAI | null = null;
-function getTtsAIClient(): GoogleGenAI {
-  const apiKey = process.env.GEMINI_API_KEY;
-  if (!apiKey) {
-    throw new Error('GEMINI_API_KEY is not configured on the server.');
-  }
-  if (!cachedTtsClient) {
-    cachedTtsClient = new GoogleGenAI({
-      apiKey,
-      apiVersion: 'v1beta',
-      httpOptions: {
-        headers: {
-          'User-Agent': 'aistudio-build',
-        },
-      },
-    });
-  }
-  return cachedTtsClient;
-}
-
-function getErrorStatus(err: unknown): number {
-  if (typeof err === 'object' && err !== null && 'status' in err) {
-    return Number((err as { status?: unknown }).status) || 0;
-  }
-  return 0;
-}
-
-function isQuotaError(err: unknown): boolean {
-  const msg = err instanceof Error ? err.message : String(err);
-  const status = getErrorStatus(err);
-  return status === 429 || msg.includes('429') || msg.includes('RESOURCE_EXHAUSTED') || msg.includes('quota');
-}
-
-function isTransientApiError(err: unknown): boolean {
-  const msg = err instanceof Error ? err.message : String(err);
-  const status = getErrorStatus(err);
-  return (
-    status === 429 ||
-    status === 503 ||
-    status === 500 ||
-    status === 504 ||
-    msg.includes('429') ||
-    msg.includes('503') ||
-    msg.includes('UNAVAILABLE') ||
-    msg.includes('high demand') ||
-    msg.includes('timeout') ||
-    msg.includes('ECONNRESET') ||
-    msg.includes('fetch failed')
-  );
-}
-
-function parseJsonSafe<T>(rawText: string | undefined, fallback: T): T {
-  const trimmed = (rawText ?? '').trim();
-  if (!trimmed) return fallback;
-  const cleaned = trimmed
-    .replace(/^```(?:json)?\s*/i, '')
-    .replace(/\s*```$/i, '')
-    .trim();
-  try {
-    return JSON.parse(cleaned) as T;
-  } catch {
-    const firstBrace = cleaned.indexOf('{');
-    const lastBrace = cleaned.lastIndexOf('}');
-    if (firstBrace !== -1 && lastBrace > firstBrace) {
-      return JSON.parse(cleaned.slice(firstBrace, lastBrace + 1)) as T;
-    }
-    throw new Error('استجابة الذكاء الاصطناعي لم تكن بصيغة JSON صالحة. يرجى إعادة المحاولة.');
-  }
-}
-
-async function withRetry<T>(
-  fn: () => Promise<T>,
-  retries = 2,
-  maxBudgetMs = 45_000
-): Promise<T> {
-  const startedAt = Date.now();
-  let lastError: unknown;
-  for (let attempt = 0; attempt <= retries; attempt++) {
-    try {
-      return await fn();
-    } catch (err) {
-      lastError = err;
-      const elapsed = Date.now() - startedAt;
-      // Never sleep-retry 429 quota exhaustion on the same model — immediately let fallback chain switch models
-      if (isQuotaError(err) || !isTransientApiError(err) || attempt === retries || elapsed >= maxBudgetMs) {
-        throw err;
-      }
-      const jitter = Math.floor(Math.random() * 450);
-      const baseDelay = isServiceUnavailableError(err) ? 1600 : 900;
-      const delayMs = Math.min(5000, baseDelay * Math.pow(1.6, attempt) + jitter);
-      if (elapsed + delayMs >= maxBudgetMs) {
-        throw err;
-      }
-      await new Promise((r) => setTimeout(r, delayMs));
-    }
-  }
-  throw lastError;
-}
-
-async function withCallTimeout<T>(promise: Promise<T>, timeoutMs: number): Promise<T> {
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  try {
-    return await Promise.race([
-      promise,
-      new Promise<never>((_, reject) => {
-        timer = setTimeout(() => {
-          reject(new Error(`Gemini upstream timeout after ${Math.round(timeoutMs / 1000)}s`));
-        }, timeoutMs);
-      }),
-    ]);
-  } finally {
-    if (timer) clearTimeout(timer);
-  }
-}
-
-function isDailyQuotaError(err: unknown): boolean {
-  const msg = err instanceof Error ? err.message : String(err);
-  if (
-    msg.includes('PerDay') ||
-    msg.includes('per day') ||
-    msg.includes('free_tier_requests') ||
-    msg.includes('86400s')
-  ) {
-    return true;
-  }
-  const retryMatch =
-    msg.match(/retry in\s+(\d+(?:\.\d+)?)s/i) || msg.match(/"retryDelay"\s*:\s*"(\d+)s"/i);
-  const waitSec = retryMatch ? Number(retryMatch[1]) : 0;
-  return Number.isFinite(waitSec) && waitSec > 180;
-}
-
-function isServiceUnavailableError(err: unknown): boolean {
-  const msg = err instanceof Error ? err.message : String(err);
-  const status = getErrorStatus(err);
-  return status === 503 || msg.includes('503') || msg.includes('UNAVAILABLE') || msg.includes('high demand');
-}
-
-function parseQuotaRetryMs(err: unknown): number {
-  const msg = err instanceof Error ? err.message : String(err);
-  const retryMatch =
-    msg.match(/retry in\s+(\d+(?:\.\d+)?)s/i) || msg.match(/"retryDelay"\s*:\s*"(\d+)s"/i);
-  const waitSec = retryMatch ? Number(retryMatch[1]) : 0;
-  if (Number.isFinite(waitSec) && waitSec > 0) {
-    return Math.min(4 * 60 * 60 * 1000, Math.max(60 * 60 * 1000, Math.round(waitSec * 1000)));
-  }
-  return 60 * 60 * 1000;
-}
-
-function recordModelFailureCooldown(model: string, err: unknown): void {
-  if (isQuotaError(err)) {
-    if (isDailyQuotaError(err)) {
-      const durationMs = parseQuotaRetryMs(err);
-      setModelCooldown(model, durationMs);
-      const nextUntil = Date.now() + durationMs;
-      const current = dailyQuotaExhaustedUntil.get(model) || 0;
-      if (nextUntil > current) {
-        dailyQuotaExhaustedUntil.set(model, nextUntil);
-      }
-    } else {
-      setModelCooldown(model, 60 * 1000);
-    }
-  } else if (isServiceUnavailableError(err)) {
-    // Brief cooldown during high-demand spikes so concurrent sub-tasks route to another model immediately
-    setModelCooldown(model, 8 * 1000);
-  }
-}
-
-export function recordGeminiModelFailure(model: string, err: unknown): void {
-  recordModelFailureCooldown(model, err);
-}
-
-function triggerPrimaryCooldown(err: unknown): void {
-  recordModelFailureCooldown(MODEL_NAME, err);
-}
-
-/**
- * Executes a resilient fallback call across valid fast models (gemini-3.5-flash-lite & gemini-4-hydrogen)
- * with multi-round exponential backoff to survive temporary 503 high-demand spikes smoothly
- * while strictly skipping models whose daily quota is exhausted.
- */
-async function runFallbackChain<T>(
-  fallbackFn: (model: string) => Promise<T>,
-  attemptTimeoutMs: number,
-  maxBudgetMs: number
-): Promise<T> {
-  const startedAt = Date.now();
-  const preferredAgent = getRequestPreferredAiAgent();
-  const allCandidates: string[] = Array.from(
-    new Set(
-      preferredAgent === 'gemini'
-        ? [MODEL_NAME, FALLBACK_MODEL_NAME, ...OVERFLOW_FALLBACK_MODELS]
-        : [FALLBACK_MODEL_NAME, MODEL_NAME]
-    )
-  );
-  const nonDailyExhausted = allCandidates.filter((m) => !isModelDailyQuotaExhausted(m));
-  const eligible = nonDailyExhausted.length > 0 ? nonDailyExhausted : allCandidates;
-  const healthy = eligible.filter((m) => !isModelInCooldown(m));
-  const cooledDown = eligible.filter((m) => isModelInCooldown(m));
-  // If healthy models exist, try ONLY healthy models first instead of hammering daily-exhausted ones
-  const firstRound = healthy.length > 0 ? healthy : cooledDown.length > 0 ? cooledDown : eligible;
-  // Allow a second pass ONLY on non-daily-exhausted models to survive brief 503 spikes
-  const secondRound = nonDailyExhausted.length > 0 ? firstRound : [];
-  const orderedCandidates = [...firstRound, ...secondRound];
-
-  let lastError: unknown;
-  for (let i = 0; i < orderedCandidates.length; i++) {
-    const model = orderedCandidates[i];
-    const isSecondRound = i >= firstRound.length;
-    if (isSecondRound && isModelDailyQuotaExhausted(model)) {
-      continue;
-    }
-    const elapsed = Date.now() - startedAt;
-    const remaining = maxBudgetMs - elapsed;
-    if (remaining < 6_000 && lastError) {
-      break;
-    }
-
-    const perCallTimeout = Math.max(12_000, Math.min(attemptTimeoutMs, remaining));
-    const retriesForModel = !isSecondRound && !isModelInCooldown(model) ? 1 : 0;
-
-    try {
-      const res = await withRetry(
-        () => withCallTimeout(fallbackFn(model), perCallTimeout),
-        retriesForModel,
-        Math.min(remaining, perCallTimeout + 8_000)
-      );
-      recordAiProviderExecution({
-        providerId: 'gemini',
-        model,
-        taskName: 'gemini_fallback',
-      });
-      return res;
-    } catch (err) {
-      lastError = err;
-      recordModelFailureCooldown(model, err);
-      if (isGeminiConfigError(err)) {
-        throw err;
-      }
-      const errStatus = getErrorStatus(err);
-      const errMsg = err instanceof Error ? err.message : String(err || '');
-      const isModelSpecificError =
-        errStatus === 404 ||
-        errStatus === 400 ||
-        errMsg.includes('NOT_FOUND') ||
-        errMsg.includes('is not found') ||
-        errMsg.includes('INVALID_ARGUMENT');
-      if (isModelSpecificError) {
-        // Cool down this specific model and immediately try the next distinct candidate model
-        setModelCooldown(model, 5 * 60 * 1000);
-        if (i < firstRound.length - 1) {
-          continue;
-        }
-        throw err;
-      }
-      if (!isTransientApiError(err)) {
-        throw err;
-      }
-      // If it's a hard daily quota cap on every candidate, stop early instead of waiting
-      if (isDailyQuotaError(err) && i >= firstRound.length - 1) {
-        break;
-      }
-      const waitMs = isSecondRound
-        ? 2400 + Math.floor(Math.random() * 500)
-        : 1200 + Math.floor(Math.random() * 400);
-      if (i < orderedCandidates.length - 1 && Date.now() - startedAt + waitMs + 4_000 < maxBudgetMs) {
-        await new Promise((r) => setTimeout(r, waitMs));
-      }
-    }
-  }
-  throw lastError || new Error('503 UNAVAILABLE: All fallback models are currently busy.');
-}
-
-async function generateWithResilience<T>(
-  primaryFn: (model: string) => Promise<T>,
-  fallbackFn?: (model: string) => Promise<T>,
-  maxBudgetMs = 55_000
-): Promise<T> {
-  // Always reserve time for the fast fallback chain instead of burning 100% of maxBudgetMs on primary
-  const primaryAttemptMs = fallbackFn
-    ? Math.max(16_000, Math.min(Math.round(maxBudgetMs * 0.5), 30_000))
-    : Math.max(20_000, Math.min(maxBudgetMs, 52_000));
-
-  const preferredAgent = getRequestPreferredAiAgent();
-  if (fallbackFn && (preferredAgent === 'gemini_lite' || isModelInCooldown(MODEL_NAME))) {
-    return await runFallbackChain(fallbackFn, Math.min(maxBudgetMs, 42_000), maxBudgetMs);
-  }
-
-  const startedAt = Date.now();
-  try {
-    // Never stall indefinitely or retry 429 quota exhaustion on the primary model
-    const res = await withCallTimeout(primaryFn(MODEL_NAME), primaryAttemptMs);
-    recordAiProviderExecution({
-      providerId: 'gemini',
-      model: MODEL_NAME,
-      taskName: 'gemini_primary',
-    });
-    return res;
-  } catch (err) {
-    recordModelFailureCooldown(MODEL_NAME, err);
-    const remainingMs = Math.max(25_000, maxBudgetMs - (Date.now() - startedAt));
-    if (fallbackFn && (isQuotaError(err) || isTransientApiError(err))) {
-      return await runFallbackChain(fallbackFn, Math.min(remainingMs, 40_000), remainingMs);
-    }
-    throw err;
-  }
-}
-
-// Hedged failover for multimodal document/image analysis and package generation:
-// Starts the primary model first; if it completes within hedgeDelayMs, only one request runs.
-// If it stalls past hedgeDelayMs or fails immediately, the fast fallback chain runs in parallel
-// and whichever succeeds first wins — eliminating long mobile timeouts.
-async function generateWithHedgedFallback<T>(
-  primaryFn: (model: string) => Promise<T>,
-  fallbackFn: (model: string) => Promise<T>,
-  hedgeDelayMs = 14_000,
-  totalTimeoutMs = 60_000
-): Promise<T> {
-  const fallbackAttemptMs = Math.min(45_000, Math.max(28_000, totalTimeoutMs - 8_000));
-
-  const preferredAgent = getRequestPreferredAiAgent();
-  if (preferredAgent === 'gemini_lite' || isModelInCooldown(MODEL_NAME)) {
-    return await runFallbackChain(fallbackFn, fallbackAttemptMs, totalTimeoutMs);
-  }
-
-  return await new Promise<T>((resolve, reject) => {
-    let settled = false;
-    let fallbackStarted = false;
-    let primaryFailed = false;
-    let fallbackFailed = false;
-    let primaryErr: unknown;
-    let fallbackErr: unknown;
-
-    const finishResolve = (val: T) => {
-      if (settled) return;
-      settled = true;
-      clearTimeout(hedgeTimer);
-      clearTimeout(hardTimer);
-      resolve(val);
-    };
-
-    const finishReject = (err: unknown) => {
-      if (settled) return;
-      settled = true;
-      clearTimeout(hedgeTimer);
-      clearTimeout(hardTimer);
-      reject(err);
-    };
-
-    const startFallback = () => {
-      if (settled || fallbackStarted) return;
-      fallbackStarted = true;
-      clearTimeout(hedgeTimer);
-      runFallbackChain(fallbackFn, fallbackAttemptMs, Math.max(32_000, totalTimeoutMs - 4_000)).then(
-        (res) => finishResolve(res),
-        (err) => {
-          fallbackFailed = true;
-          fallbackErr = err;
-          if (primaryFailed) {
-            finishReject(fallbackErr || primaryErr);
-          }
-        }
-      );
-    };
-
-    const hedgeTimer = setTimeout(() => {
-      startFallback();
-    }, hedgeDelayMs);
-
-    const hardTimer = setTimeout(() => {
-      finishReject(new Error(`Gemini upstream timeout after ${Math.round(totalTimeoutMs / 1000)}s`));
-    }, totalTimeoutMs);
-
-    withCallTimeout(primaryFn(MODEL_NAME), totalTimeoutMs - 2_000).then(
-      (res) => {
-        recordAiProviderExecution({
-          providerId: 'gemini',
-          model: MODEL_NAME,
-          taskName: 'gemini_primary',
-        });
-        finishResolve(res);
-      },
-      (err) => {
-        primaryFailed = true;
-        primaryErr = err;
-        recordModelFailureCooldown(MODEL_NAME, err);
-        if (!fallbackStarted) {
-          startFallback();
-        } else if (fallbackFailed) {
-          finishReject(fallbackErr || primaryErr);
-        }
-      }
-    );
-  });
-}
-
-function isGeminiConfigured(): boolean {
-  const key = (process.env.GEMINI_API_KEY || '').trim();
-  return Boolean(key && key !== 'MY_GEMINI_API_KEY');
-}
-
-function isAllGeminiModelsInCooldown(): boolean {
-  const all = Array.from(new Set([MODEL_NAME, FALLBACK_MODEL_NAME, ...OVERFLOW_FALLBACK_MODELS]));
-  return all.every((m) => isModelInCooldown(m));
-}
-
-function isGeminiConfigError(err: unknown): boolean {
-  const msg = err instanceof Error ? err.message : String(err || '');
-  return (
-    msg.includes('GEMINI_API_KEY') ||
-    msg.includes('API_KEY_INVALID') ||
-    msg.includes('PERMISSION_DENIED')
-  );
-}
-
-export function getGeminiRuntimeStatus(): { configured: boolean; inCooldown: boolean } {
-  return {
-    configured: isGeminiConfigured(),
-    inCooldown: isAllGeminiModelsInCooldown(),
-  };
-}
-
-interface TextAiLikeResponse {
-  text?: string;
-  usageMetadata?: { totalTokenCount?: number };
-}
-
-/**
- * Wraps a Gemini text/JSON call with automatic failover to configured server-side backup
- * providers (Groq -> OpenRouter Free -> OpenAI) whenever Gemini hits
- * quota (429), high demand (503), timeout, or configuration error.
- */
-async function runWithBackupFailover<T extends TextAiLikeResponse>(
-  geminiTask: () => Promise<T>,
-  backup: {
-    taskName: string;
-    systemInstruction?: string;
-    prompt: string;
-    expectJson?: boolean;
-    maxTokens?: number;
-    timeoutMs?: number;
-  }
-): Promise<TextAiLikeResponse> {
-  const canUseBackup = hasConfiguredBackupProviders();
-  const preferredAgent = getRequestPreferredAiAgent();
-
-  // If the teacher explicitly selected an available backup AI agent (Groq / OpenRouter / OpenAI),
-  // honor it first and gracefully fall back to Gemini if it encounters an error.
-  if (
-    (preferredAgent === 'groq' || preferredAgent === 'openrouter' || preferredAgent === 'openai') &&
-    isBackupProviderConfigured(preferredAgent)
-  ) {
-    try {
-      const preferredRes = await generateWithBackupProviders({
-        ...backup,
-        expectJson: backup.expectJson ?? true,
-        preferredProviderId: preferredAgent,
-      });
-      return {
-        text: preferredRes.text,
-        usageMetadata: { totalTokenCount: preferredRes.tokensUsed },
-      };
-    } catch (prefErr) {
-      console.warn(
-        `[AI Agent] Preferred agent ${preferredAgent} failed for ${backup.taskName}; falling back to Gemini:`,
-        prefErr
-      );
-      if (isGeminiConfigured()) {
-        return await geminiTask();
-      }
-      throw prefErr;
-    }
-  }
-
-  if (canUseBackup && (!isGeminiConfigured() || isAllGeminiModelsInCooldown())) {
-    try {
-      const fallbackRes = await generateWithBackupProviders({
-        ...backup,
-        expectJson: backup.expectJson ?? true,
-      });
-      return {
-        text: fallbackRes.text,
-        usageMetadata: { totalTokenCount: fallbackRes.tokensUsed },
-      };
-    } catch (backupErr) {
-      if (isModelDailyQuotaExhausted(MODEL_NAME) || isModelDailyQuotaExhausted(FALLBACK_MODEL_NAME)) {
-        throw new Error(
-          `429 RESOURCE_EXHAUSTED free_tier_requests PerDay: Gemini daily quota exhausted and backup failover unavailable (${backupErr instanceof Error ? backupErr.message : String(backupErr)})`
-        );
-      }
-      throw backupErr;
-    }
-  }
-
-  try {
-    return await geminiTask();
-  } catch (err) {
-    if (
-      canUseBackup &&
-      (isQuotaError(err) || isTransientApiError(err) || isGeminiConfigError(err))
-    ) {
-      console.warn(
-        `[AI Failover] Gemini exhausted/unavailable for ${backup.taskName}; routing to backup providers...`
-      );
-      try {
-        const fallbackRes = await generateWithBackupProviders({
-          ...backup,
-          expectJson: backup.expectJson ?? true,
-        });
-        return {
-          text: fallbackRes.text,
-          usageMetadata: { totalTokenCount: fallbackRes.tokensUsed },
-        };
-      } catch (backupErr) {
-        // Preserve Gemini 429 RESOURCE_EXHAUSTED root cause so the API returns HTTP 429 instead of a misleading 500
-        if (isQuotaError(err)) {
-          throw err;
-        }
-        throw backupErr;
-      }
-    }
-    throw err;
-  }
-}
+export {
+  getGeminiRuntimeStatus,
+  isDailyQuotaError,
+  isGeminiModelInCooldown,
+  isQuotaError,
+  isServiceUnavailableError,
+  isTransientApiError,
+  parseJsonSafe,
+  parseQuotaRetryMs,
+  recordGeminiModelFailure,
+  repairMalformedJson,
+  resetGeminiModelCooldownsForTest,
+};
+export {
+  concatenateWavBuffers,
+  ensureWavBuffer,
+  extractWavDataSlice,
+  generateLessonAudioBriefing,
+  generateReelSceneVoiceover,
+  hasDominantArabic,
+  normalizeTextForArabicTts,
+  splitNarrationIntoTtsChunks,
+  wrapRawPcmAsWav,
+} from './ttsAudioService';
 
 export interface UploadedFilePayload {
   originalname: string;
@@ -1287,7 +696,7 @@ CRITICAL EXTRACTION RULES (BE CONCISE & FAST):
   }
 }
 
-function normalizeTimelineMinutes(plan: LessonPlan, targetMinutes: number): LessonPlan {
+export function normalizeTimelineMinutes(plan: LessonPlan, targetMinutes: number): LessonPlan {
   if (!Array.isArray(plan.timeline) || plan.timeline.length === 0) return plan;
   const currentTotal = plan.timeline.reduce((sum, item) => sum + Math.max(1, Math.round(item.minutes || 5)), 0);
   if (currentTotal === targetMinutes) return plan;
@@ -1321,7 +730,7 @@ function normalizeTimelineMinutes(plan: LessonPlan, targetMinutes: number): Less
   return { ...plan, timeline: scaled };
 }
 
-function normalizeOfficialPrepMinutes(plan: LessonPlan, targetMinutes: number): LessonPlan {
+export function normalizeOfficialPrepMinutes(plan: LessonPlan, targetMinutes: number): LessonPlan {
   const prep = plan.officialPrepForm;
   if (!prep || !Array.isArray(prep.rows) || prep.rows.length === 0) return plan;
 
@@ -2834,6 +2243,10 @@ ${JSON.stringify(analysis)}`;
     selectedLabelsAr.push('اللعبة التعليمية التفاعلية');
     selectedLabelsEn.push('interactive educational game');
   }
+  if (wantReel) {
+    selectedLabelsAr.push('فيديو الريلز التربوي');
+    selectedLabelsEn.push('educational reel');
+  }
 
   onProgress?.({
     stage: 'analyzing',
@@ -3042,6 +2455,7 @@ Provide exactly 5 rows in officialPrepForm.rows summing to ${duration} minutes.`
                   'You are a fast, faithful instructional designer creating interactive lessons and question banks strictly grounded in the source analysis. Output strictly valid JSON only.',
                 ...thinkingConfigFor(fallbackModel, 'minimal'),
                 responseMimeType: 'application/json',
+                responseSchema: interactiveAndQuestionsSchema,
               },
             })
             .then(parseInteractiveRes),
@@ -3068,6 +2482,7 @@ Provide exactly 5 rows in officialPrepForm.rows summing to ${duration} minutes.`
                   systemInstruction: 'Output strictly valid JSON matching interactiveLesson and questionBank.',
                   ...thinkingConfigFor(m, 'minimal'),
                   responseMimeType: 'application/json',
+                  responseSchema: interactiveAndQuestionsSchema,
                 },
               }),
             30_000,
@@ -3095,6 +2510,227 @@ Provide exactly 5 rows in officialPrepForm.rows summing to ${duration} minutes.`
     return deck;
   };
 
+  const buildLocalSourceGroundedGame = (ageGroup: GameAgeGroup): { game: EducationalGame; tokensUsed: number } => {
+    const isRtlLang = form.language !== 'en';
+    const nowIso = new Date().toISOString();
+    const resolvedTitle = (form.title || analysis.suggestedTitle || (isRtlLang ? 'لعبة الدرس' : 'Lesson Game')).trim();
+    const conceptsList = (analysis.concepts || [])
+      .map((c) => {
+        const raw = c as unknown;
+        return typeof raw === 'string'
+          ? { term: raw.trim(), definition: raw.trim() }
+          : { term: String(c.term || '').trim(), definition: String(c.definition || '').trim() };
+      })
+      .filter((c) => c.term.length > 0 && c.definition.length > 0);
+    const ideasList = (analysis.mainIdeas || [])
+      .map((m) => ({ title: String(m.title || '').trim(), details: String(m.details || '').trim() }))
+      .filter((m) => m.title.length > 0);
+    const objsList = (analysis.suggestedObjectives || []).map((o) => String(o || '').trim()).filter(Boolean);
+
+    const millionaireQuestions: GameMillionaireQuestion[] = [];
+    const fallbackDistractorsAr = [
+      'مفهوم غير وارد في محاور هذا الدرس',
+      'إجراء شكلي لا يرتبط بأهداف الدرس',
+      'تفسير مناقض للمعنى التربوي المقصود',
+    ];
+    const fallbackDistractorsEn = [
+      'A concept unrelated to this lesson topic',
+      'A secondary detail outside the lesson objectives',
+      'An interpretation inconsistent with the lesson text',
+    ];
+
+    conceptsList.slice(0, 5).forEach((concept, idx) => {
+      const otherDefs = conceptsList
+        .filter((_, i) => i !== idx)
+        .map((c) => c.definition.slice(0, 110));
+      const distractors = [...otherDefs, ...(isRtlLang ? fallbackDistractorsAr : fallbackDistractorsEn)].slice(0, 3);
+      const options = [concept.definition.slice(0, 110), ...distractors];
+      millionaireQuestions.push({
+        id: `mq_fb_${idx + 1}`,
+        level: idx + 1,
+        prize: (idx + 1) * 100,
+        question: isRtlLang
+          ? `ما المقصود بمفهوم «${concept.term}» كما ورد في درس «${resolvedTitle}»؟`
+          : `What is the meaning of "${concept.term}" in "${resolvedTitle}"?`,
+        options,
+        correctIndex: 0,
+        hint: isRtlLang
+          ? `اربط المفهوم بالفكرة الرئيسية لدرس «${resolvedTitle}».`
+          : `Connect the term to the core theme of "${resolvedTitle}".`,
+        explanation: `${concept.term}: ${concept.definition}`.slice(0, 220),
+      });
+    });
+
+    ideasList.slice(0, Math.max(0, 6 - millionaireQuestions.length)).forEach((idea, idx) => {
+      const level = millionaireQuestions.length + 1;
+      const otherTitles = ideasList
+        .filter((_, i) => i !== idx)
+        .map((m) => m.title.slice(0, 110));
+      const distractors = [...otherTitles, ...(isRtlLang ? fallbackDistractorsAr : fallbackDistractorsEn)].slice(0, 3);
+      millionaireQuestions.push({
+        id: `mq_fb_idea_${idx + 1}`,
+        level,
+        prize: level * 100,
+        question: isRtlLang
+          ? `أي محور من محاور الدرس يتناول: ${idea.details.slice(0, 110) || idea.title}؟`
+          : `Which lesson theme addresses: ${idea.details.slice(0, 110) || idea.title}?`,
+        options: [idea.title.slice(0, 110), ...distractors],
+        correctIndex: 0,
+        hint: isRtlLang ? 'تذكّر عناوين الأفكار الرئيسية في الدرس.' : 'Recall the main ideas of the lesson.',
+        explanation: `${idea.title}: ${idea.details || idea.title}`.slice(0, 220),
+      });
+    });
+
+    if (millionaireQuestions.length === 0) {
+      millionaireQuestions.push({
+        id: 'mq_fb_default_1',
+        level: 1,
+        prize: 100,
+        question: isRtlLang
+          ? `ما الفكرة المحورية الأساسية التي يدور حولها درس «${resolvedTitle}»؟`
+          : `What is the central theme of "${resolvedTitle}"?`,
+        options: [
+          (objsList[0] || analysis.summary || resolvedTitle).slice(0, 110),
+          ...(isRtlLang ? fallbackDistractorsAr : fallbackDistractorsEn),
+        ],
+        correctIndex: 0,
+        hint: isRtlLang ? 'راجع عنوان الدرس وملخصه العام.' : 'Review the lesson title and summary.',
+        explanation: (analysis.summary || resolvedTitle).slice(0, 220),
+      });
+    }
+
+    return {
+      game: {
+        id: `game_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+        title: isRtlLang ? `تحدّي الدرس: ${resolvedTitle}` : `Lesson Challenge: ${resolvedTitle}`,
+        subtitle: isRtlLang
+          ? 'لعبة تعليمية تفاعلية مبنية مباشرة من مفاهيم الدرس (يمكنك تعديلها أو إعادة توليدها)'
+          : 'Interactive game grounded directly in the lesson concepts (editable & regenerable)',
+        ageGroup,
+        difficulty: 'medium',
+        gameType: 'mini_millionaire',
+        themeColor: '#1D4ED8',
+        enableTimer: true,
+        timePerTurnSeconds: 25,
+        enableLives: true,
+        maxLives: 3,
+        enableSound: true,
+        enableHints: true,
+        millionaireQuestions,
+        createdAt: nowIso,
+        updatedAt: nowIso,
+      },
+      tokensUsed: 0,
+    };
+  };
+
+  const buildLocalSourceGroundedReel = (): { reel: EducationalReel; tokensUsed: number } => {
+    const isRtlLang = form.language !== 'en';
+    const nowIso = new Date().toISOString();
+    const resolvedTitle = (form.title || analysis.suggestedTitle || (isRtlLang ? 'ريلز تربوي' : 'Educational Reel')).trim();
+    const resolvedSubject = (form.subject || analysis.suggestedSubject || 'التربية الدينية').trim();
+    const conceptsList = (analysis.concepts || [])
+      .map((c) => {
+        const raw = c as unknown;
+        return typeof raw === 'string' ? raw.trim() : `${c.term}: ${c.definition}`.trim();
+      })
+      .filter(Boolean);
+    const ideasList = (analysis.mainIdeas || [])
+      .map((m) => ({ title: String(m.title || '').trim(), details: String(m.details || '').trim() }))
+      .filter((m) => m.title.length > 0);
+    const summaryText = (analysis.summary || resolvedTitle).trim();
+
+    const scenes: EducationalReelScene[] = [
+      {
+        id: 'scene_1',
+        kind: 'hook',
+        badge: isRtlLang ? 'المشهد 1 · التمهيد' : 'Scene 1 · Hook',
+        headline: resolvedTitle.slice(0, 85),
+        caption: (isRtlLang ? `رحلة سريعة في 60 ثانية لفهم «${resolvedTitle}»` : `A 60-second journey into "${resolvedTitle}"`).slice(0, 180),
+        narration: (isRtlLang
+          ? `أهلًا بكم في ملخّص درس «${resolvedTitle}» في مادة ${resolvedSubject}. دعونا نستكشف معًا أبرز مفاهيم هذا الدرس.`
+          : `Welcome to a 60-second summary of "${resolvedTitle}" in ${resolvedSubject}. Let us explore its core ideas together.`).slice(0, 420),
+        durationSeconds: 10,
+        highlightKeyword: resolvedTitle.slice(0, 40),
+        visualPrompt: `Cinematic vertical 9:16 educational opening scene for "${resolvedTitle}", warm golden studio lighting, serene Islamic geometric accents, gentle slow zoom, no text.`,
+      },
+      {
+        id: 'scene_2',
+        kind: 'overview',
+        badge: isRtlLang ? 'المشهد 2 · الفكرة العامة' : 'Scene 2 · Overview',
+        headline: isRtlLang ? 'نظرة شاملة على الدرس' : 'Lesson Big Picture',
+        caption: summaryText.slice(0, 180),
+        narration: summaryText.slice(0, 420),
+        durationSeconds: 12,
+        visualPrompt: `Clean vertical 9:16 minimalist classroom storytelling scene illustrating "${resolvedTitle}", warm natural daylight, calm atmosphere, shallow depth of field, no text.`,
+      },
+    ];
+
+    ideasList.slice(0, 2).forEach((idea, idx) => {
+      scenes.push({
+        id: `scene_${scenes.length + 1}`,
+        kind: 'key_point',
+        badge: isRtlLang ? `المحور ${idx + 1}` : `Key Point ${idx + 1}`,
+        headline: idea.title.slice(0, 85),
+        caption: (idea.details || idea.title).slice(0, 180),
+        narration: `${idea.title}: ${idea.details || idea.title}`.slice(0, 420),
+        durationSeconds: 12,
+        highlightKeyword: idea.title.slice(0, 40),
+        visualPrompt: `Symbolic vertical 9:16 educational b-roll representing "${idea.title}", warm studio light, refined modern aesthetic, smooth camera motion, no text.`,
+      });
+    });
+
+    if (conceptsList.length > 0) {
+      scenes.push({
+        id: `scene_${scenes.length + 1}`,
+        kind: 'value',
+        badge: isRtlLang ? 'المفاهيم والقيم' : 'Core Value',
+        headline: isRtlLang ? 'مفاهيم أساسية للتطبيق' : 'Key Concepts to Apply',
+        caption: conceptsList.slice(0, 2).join(' • ').slice(0, 180),
+        narration: conceptsList.slice(0, 3).join('. ').slice(0, 420),
+        durationSeconds: 12,
+        visualPrompt: `Inspiring vertical 9:16 scene symbolizing ethical values and learning reflection, warm golden rays, serene aesthetic, no text.`,
+      });
+    }
+
+    scenes.push({
+      id: `scene_${scenes.length + 1}`,
+      kind: 'outro',
+      badge: isRtlLang ? 'الخاتمة والتطبيق' : 'Closing & Action',
+      headline: isRtlLang ? 'اختبر فهمك الآن!' : 'Test Your Understanding!',
+      caption: isRtlLang
+        ? 'راجع المفاهيم الأساسية وشارك في النشاط التفاعلي للدرس.'
+        : 'Review the core concepts and join the interactive lesson challenge.',
+      narration: isRtlLang
+        ? `وبهذا نكون قد استعرضنا أهم محاور درس «${resolvedTitle}». بادر الآن لمراجعة البطاقات وخوض المسابقة التفاعلية.`
+        : `That wraps up the core ideas of "${resolvedTitle}". Review the flashcards and try the interactive quiz now.`,
+      durationSeconds: 10,
+      visualPrompt: `Uplifting vertical 9:16 closing educational visual, golden horizon glow, clean minimal aesthetic, smooth fade motion, no text.`,
+    });
+
+    const totalDurationSeconds = scenes.reduce((sum, s) => sum + s.durationSeconds, 0);
+    return {
+      reel: {
+        id: `reel_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+        title: isRtlLang ? `ريلز: ${resolvedTitle}` : `Reel: ${resolvedTitle}`,
+        subtitle: isRtlLang ? 'ملخّص تربوي مرئي مبني مباشرة من محتوى الدرس' : 'Source-grounded educational summary reel',
+        tone: 'storytelling',
+        visualTheme: 'royal_navy',
+        voiceName: 'Kore',
+        targetDurationSeconds: totalDurationSeconds,
+        targetAudience: [form.stage, form.grade].filter(Boolean).join(' · ') || (isRtlLang ? 'الطلبة' : 'Students'),
+        showOfficialBranding: true,
+        coreConcepts: conceptsList.slice(0, 5),
+        scenes,
+        closingCallToAction: isRtlLang ? 'شارك خلاصة الدرس مع زملائك!' : 'Share the lesson takeaway with your classmates!',
+        socialCaption: isRtlLang ? `ملخّص درس «${resolvedTitle}» — ${resolvedSubject}` : `Summary of "${resolvedTitle}" — ${resolvedSubject}`,
+        hashtags: isRtlLang ? ['#المعلم_الذكي', '#التربية_الدينية', '#ملخص_الدرس'] : ['#SmartTeacherAI', '#LessonSummary'],
+        createdAt: nowIso,
+      },
+      tokensUsed: 0,
+    };
+  };
+
   const runGameCall = async () => {
     const stageStr = `${form.stage || ''} ${form.grade || ''}`.toLowerCase();
     const ageGroup: GameAgeGroup =
@@ -3110,24 +2746,43 @@ Provide exactly 5 rows in officialPrepForm.rows summing to ${duration} minutes.`
       .filter(Boolean)
       .slice(0, 8);
     const objectives = (analysis.suggestedObjectives || []).filter(Boolean).slice(0, 6);
-    const gameRes = await generateEducationalGame({
-      title: form.title || analysis.suggestedTitle || (form.language === 'en' ? 'Lesson Game' : 'لعبة الدرس'),
-      subject: form.subject || analysis.suggestedSubject || 'التربية الدينية',
-      stage: form.stage,
-      grade: form.grade,
-      language: form.language,
-      ageGroup,
-      difficulty: 'medium',
-      gameType: 'mini_millionaire',
-      itemCount: 8,
-      enableTimer: true,
-      timePerTurnSeconds: 25,
-      enableLives: true,
-      enableHints: true,
-      lessonSummary: analysis.summary || '',
-      objectives,
-      keyConcepts,
-    });
+    const invokeGame = () =>
+      generateEducationalGame({
+        title: form.title || analysis.suggestedTitle || (form.language === 'en' ? 'Lesson Game' : 'لعبة الدرس'),
+        subject: form.subject || analysis.suggestedSubject || 'التربية الدينية',
+        stage: form.stage,
+        grade: form.grade,
+        language: form.language,
+        ageGroup,
+        difficulty: 'medium',
+        gameType: 'mini_millionaire',
+        itemCount: 8,
+        enableTimer: true,
+        timePerTurnSeconds: 25,
+        enableLives: true,
+        enableHints: true,
+        lessonSummary: analysis.summary || '',
+        objectives,
+        keyConcepts,
+      });
+
+    let gameRes: { game: EducationalGame; tokensUsed: number };
+    try {
+      gameRes = await invokeGame();
+    } catch (firstErr) {
+      console.warn('[generateFullLessonPackage] Game generation failed on first pass; retrying once:', firstErr);
+      try {
+        await new Promise((r) => setTimeout(r, 1500));
+        gameRes = await invokeGame();
+      } catch (secondErr) {
+        if (totalParts > 1) {
+          console.warn('[generateFullLessonPackage] Using source-grounded game fallback so full package completes:', secondErr);
+          gameRes = buildLocalSourceGroundedGame(ageGroup);
+        } else {
+          throw secondErr;
+        }
+      }
+    }
     reportPartDone('اللعبة التعليمية التفاعلية', 'interactive educational game');
     return gameRes;
   };
@@ -3142,33 +2797,134 @@ Provide exactly 5 rows in officialPrepForm.rows summing to ${duration} minutes.`
       title: m.title || '',
       summary: m.details || '',
     }));
-    const reelRes = await generateEducationalReelScript({
-      title: form.title || analysis.suggestedTitle || (form.language === 'en' ? 'Educational Reel' : 'ريلز تربوي'),
-      subject: form.subject || analysis.suggestedSubject || 'التربية الدينية',
-      stage: form.stage,
-      grade: form.grade,
-      language: form.language,
-      tone: 'storytelling',
-      visualTheme: 'royal_navy',
-      voiceName: 'Kore',
-      sceneCount: 6,
-      lessonSummary: analysis.summary || '',
-      objectives,
-      keyConcepts,
-      lessonStages,
-    });
+    const invokeReel = () =>
+      generateEducationalReelScript({
+        title: form.title || analysis.suggestedTitle || (form.language === 'en' ? 'Educational Reel' : 'ريلز تربوي'),
+        subject: form.subject || analysis.suggestedSubject || 'التربية الدينية',
+        stage: form.stage,
+        grade: form.grade,
+        language: form.language,
+        tone: 'storytelling',
+        visualTheme: 'royal_navy',
+        voiceName: 'Kore',
+        sceneCount: 6,
+        lessonSummary: analysis.summary || '',
+        objectives,
+        keyConcepts,
+        lessonStages,
+      });
+
+    let reelRes: { reel: EducationalReel; tokensUsed: number };
+    try {
+      reelRes = await invokeReel();
+    } catch (firstErr) {
+      console.warn('[generateFullLessonPackage] Reel generation failed on first pass; retrying once:', firstErr);
+      try {
+        await new Promise((r) => setTimeout(r, 1500));
+        reelRes = await invokeReel();
+      } catch (secondErr) {
+        if (totalParts > 1) {
+          console.warn('[generateFullLessonPackage] Using source-grounded reel fallback so full package completes:', secondErr);
+          reelRes = buildLocalSourceGroundedReel();
+        } else {
+          throw secondErr;
+        }
+      }
+    }
     reportPartDone('فيديو الريلز التربوي', 'educational reel script');
     return reelRes;
   };
 
-  // Run ONLY the requested builders in parallel with independent hedged failover & recovery.
-  const [planCallRes, interactiveCallRes, deckResult, gameCallRes, reelCallRes] = await Promise.all([
-    wantPlan ? runLessonPlanCall() : Promise.resolve(null),
-    needInteractiveBundle ? runInteractiveAndQuestionsCall() : Promise.resolve(null),
-    wantDeck ? runDeckCall() : Promise.resolve(null),
-    wantGame ? runGameCall() : Promise.resolve(null),
-    wantReel ? runReelCall() : Promise.resolve(null),
-  ]);
+  // Run requested builders with adaptive bounded concurrency (2 when primary model is quota-capped, 3 otherwise)
+  // so we avoid 5-way burst 503 spikes against a single free-tier model and isolate any partial failures safely.
+  const maxConcurrency = isModelDailyQuotaExhausted(MODEL_NAME) ? 2 : 3;
+  const builderResults: {
+    planCallRes: PlanCallResult | null;
+    interactiveCallRes: InteractiveCallResult | null;
+    deckResult: Awaited<ReturnType<typeof generateOfficialPresentationDeck>> | null;
+    gameCallRes: { game: EducationalGame; tokensUsed: number } | null;
+    reelCallRes: { reel: EducationalReel; tokensUsed: number } | null;
+  } = {
+    planCallRes: null,
+    interactiveCallRes: null,
+    deckResult: null,
+    gameCallRes: null,
+    reelCallRes: null,
+  };
+
+  const taskQueue: Array<{ name: string; core: boolean; run: () => Promise<void> }> = [];
+  if (wantPlan) {
+    taskQueue.push({
+      name: 'plan',
+      core: true,
+      run: async () => {
+        builderResults.planCallRes = await runLessonPlanCall();
+      },
+    });
+  }
+  if (needInteractiveBundle) {
+    taskQueue.push({
+      name: 'interactive',
+      core: true,
+      run: async () => {
+        builderResults.interactiveCallRes = await runInteractiveAndQuestionsCall();
+      },
+    });
+  }
+  if (wantDeck) {
+    taskQueue.push({
+      name: 'deck',
+      core: true,
+      run: async () => {
+        builderResults.deckResult = await runDeckCall();
+      },
+    });
+  }
+  if (wantGame) {
+    taskQueue.push({
+      name: 'game',
+      core: false,
+      run: async () => {
+        builderResults.gameCallRes = await runGameCall();
+      },
+    });
+  }
+  if (wantReel) {
+    taskQueue.push({
+      name: 'reel',
+      core: false,
+      run: async () => {
+        builderResults.reelCallRes = await runReelCall();
+      },
+    });
+  }
+
+  let nextIdx = 0;
+  let succeededCount = 0;
+  let firstTaskError: unknown = null;
+  const workerCount = Math.min(maxConcurrency, Math.max(1, taskQueue.length));
+
+  await Promise.all(
+    Array.from({ length: workerCount }, async () => {
+      while (nextIdx < taskQueue.length) {
+        const task = taskQueue[nextIdx++];
+        try {
+          await task.run();
+          succeededCount += 1;
+        } catch (err) {
+          if (!firstTaskError) firstTaskError = err;
+          console.warn(`[generateFullLessonPackage] Builder "${task.name}" failed:`, err);
+        }
+      }
+    })
+  );
+
+  // Only fail the entire package if ZERO deliverables succeeded (or if the sole requested deliverable failed)
+  if (succeededCount === 0 && firstTaskError) {
+    throw firstTaskError;
+  }
+
+  const { planCallRes, interactiveCallRes, deckResult, gameCallRes, reelCallRes } = builderResults;
 
   const planData = planCallRes?.data;
   const interactiveData = interactiveCallRes?.data;
@@ -3748,7 +3504,7 @@ const VALID_PURPOSES = new Set<AssessmentPurpose>([
 
 const TEAM_COLORS = ['#0B1F3A', '#A58032', '#0F766E', '#7C3AED'];
 
-function normalizeGeneratedCompetitionQuestion(
+export function normalizeGeneratedCompetitionQuestion(
   raw: Record<string, unknown>,
   idx: number,
   fallbackType: CompetitionQuestionType,
@@ -4237,7 +3993,6 @@ const SORT_BUCKET_COLORS = ['#0F766E', '#1D4ED8', '#B45309'];
 export async function generateEducationalGame(
   params: GenerateEducationalGameParams
 ): Promise<{ game: EducationalGame; tokensUsed: number }> {
-  const ai = getAIClient();
   const isRtl = params.language !== 'en';
   const guidance = AGE_GROUP_GUIDANCE[params.ageGroup] || AGE_GROUP_GUIDANCE.upper_primary;
   const targetCount = Math.min(10, Math.max(4, Math.round(params.itemCount || 6)));
@@ -4352,8 +4107,9 @@ ${gameTypeSchemaInstructions[params.gameType]}
 Return strictly valid JSON only.`;
 
   const response = await runWithBackupFailover(
-    () =>
-      generateWithResilience(
+    () => {
+      const ai = getAIClient();
+      return generateWithResilience(
         (model) =>
           ai.models.generateContent({
             model,
@@ -4372,7 +4128,8 @@ Return strictly valid JSON only.`;
               ...thinkingConfigFor(fallbackModel, 'minimal'),
             },
           })
-      ),
+      );
+    },
     {
       taskName: 'generateEducationalGame',
       systemInstruction:
@@ -4573,7 +4330,6 @@ export async function generateEducationalReelScript(params: {
   lessonStages: { title: string; summary: string }[];
   customInstruction?: string;
 }): Promise<{ reel: EducationalReel; tokensUsed: number }> {
-  const ai = getAIClient();
   const isRtl = params.language !== 'en';
   const sceneCount = Math.min(7, Math.max(5, Math.round(params.sceneCount || 6)));
 
@@ -4682,8 +4438,9 @@ ${lessonContextBlock}`;
   };
 
   const response = await runWithBackupFailover(
-    () =>
-      generateWithResilience(
+    () => {
+      const ai = getAIClient();
+      return generateWithResilience(
         (model) =>
           ai.models.generateContent({
             model,
@@ -4704,7 +4461,8 @@ ${lessonContextBlock}`;
             },
           }),
         55_000
-      ),
+      );
+    },
     {
       taskName: 'generateEducationalReelScript',
       systemInstruction:
@@ -4820,143 +4578,7 @@ ${lessonContextBlock}`;
   };
 }
 
-function hasDominantArabic(text: string | undefined): boolean {
-  const safe = typeof text === 'string' ? text : '';
-  const arabicChars = (safe.match(/[\u0600-\u06FF]/g) || []).length;
-  const latinChars = (safe.match(/[A-Za-z]/g) || []).length;
-  return arabicChars >= 6 && arabicChars >= latinChars;
-}
-
-const ARABIC_BLOOM_SPEECH_MAP: Record<string, string> = {
-  remember: 'التذكر',
-  remembering: 'التذكر',
-  understand: 'الفهم',
-  understanding: 'الفهم',
-  comprehension: 'الفهم',
-  apply: 'التطبيق',
-  applying: 'التطبيق',
-  application: 'التطبيق',
-  analyze: 'التحليل',
-  analyzing: 'التحليل',
-  analysis: 'التحليل',
-  evaluate: 'التقويم',
-  evaluating: 'التقويم',
-  evaluation: 'التقويم',
-  create: 'الإبداع',
-  creating: 'الإبداع',
-  synthesis: 'التركيب',
-};
-
-/**
- * Cleans Arabic narration text so stray English metadata, URLs, or Bloom keys never
- * confuse Gemini TTS into switching mid-sentence into English or foreign words.
- */
-function normalizeTextForArabicTts(text: string | undefined): string {
-  return expandPropheticAbbreviationForTts(typeof text === 'string' ? text : '')
-    .replace(/https?:\/\/\S+/gi, ' ')
-    .replace(/\b(remember|remembering|understand|understanding|comprehension|apply|applying|application|analyze|analyzing|analysis|evaluate|evaluating|evaluation|create|creating|synthesis)\b/gi, (m) => {
-      return ARABIC_BLOOM_SPEECH_MAP[m.toLowerCase()] || '';
-    })
-    .replace(/\b(PDF|PPTX|DOCX|MCQ|TTS|AI|QR)\b/gi, (m) => {
-      const upper = m.toUpperCase();
-      if (upper === 'PDF') return 'ملف بي دي إف';
-      if (upper === 'PPTX') return 'عرض بوربوينت';
-      if (upper === 'DOCX') return 'ملف وورد';
-      if (upper === 'MCQ') return 'اختيار من متعدد';
-      if (upper === 'QR') return 'رمز الاستجابة السريع';
-      if (upper === 'AI') return 'الذكاء الاصطناعي';
-      return '';
-    })
-    .replace(/[*_`#~|<>[\]{}]+/g, ' ')
-    .replace(/\s*\(\s*\)\s*/g, ' ')
-    .replace(/[ \t]+/g, ' ')
-    .replace(/\n{3,}/g, '\n\n')
-    .trim();
-}
-
-export async function generateReelSceneVoiceover(params: {
-  text: string;
-  voiceName: ReelVoiceName;
-  tone: ReelStyleTone;
-  language: 'ar' | 'en';
-}): Promise<{ audioBase64: string; mimeType: string }> {
-  const ttsAi = getTtsAIClient();
-  const isArabic = hasDominantArabic(params.text) || params.language !== 'en';
-  const preparedText = (isArabic ? normalizeTextForArabicTts(params.text) : params.text.trim()).slice(0, 3400);
-
-  const styleByTone: Record<ReelStyleTone, string> = {
-    storytelling: isArabic
-      ? 'إلقاء عربي فصيح واضح ودافئ بأسلوب قصصي تربوي مع وقفات طبيعية بين الجمل.'
-      : 'Warm, articulate educator telling an engaging educational story with clear pacing and natural pauses between paragraphs',
-    inspiring: isArabic
-      ? 'إلقاء عربي فصيح هادئ ووقور ومُلهم بصوت معلم تربوي مع وضوح مخارج الحروف.'
-      : 'Inspiring, calm, and thoughtful educator with clear articulation and brief pauses between paragraphs',
-    summary: isArabic
-      ? 'إلقاء عربي فصيح واضح وواثق ومختصر بصوت معلم يلخص أهم نقاط الدرس.'
-      : 'Clear, crisp, confident teacher summarizing key lesson points concisely with clear pauses between sections',
-    question_hook: isArabic
-      ? 'إلقاء عربي فصيح حيوي ومشجع يطرح الأسئلة التربوية بوضوح وتفاعل.'
-      : 'Curious, enthusiastic, and encouraging teacher engaging students with natural pauses between sections',
-  };
-
-  const invokeTts = (model: 'gemini-3.8-flash-lite-tts' | 'gemini-3.8-flash-tts') =>
-    ttsAi.models.generateContent({
-      model,
-      contents: [
-        {
-          role: 'user',
-          parts: [
-            {
-              text: preparedText,
-              speechMetadata: {
-                style: styleByTone[params.tone] || styleByTone.storytelling,
-              },
-            },
-          ],
-        },
-      ],
-      config: {
-        responseModalities: ['AUDIO'],
-        speechConfig: {
-          languageCode: isArabic ? 'ar-EG' : 'en-US',
-          voiceConfig: {
-            prebuiltVoiceConfig: {
-              voiceName: params.voiceName || 'Kore',
-            },
-          },
-        },
-      },
-    });
-
-  // Never retry 429 quota exhaustion immediately; fallback to flagship TTS on transient 503/500
-  let response;
-  try {
-    response = await invokeTts('gemini-3.8-flash-lite-tts');
-  } catch (err) {
-    if (!isQuotaError(err) && isTransientApiError(err)) {
-      await new Promise((r) => setTimeout(r, 900));
-      try {
-        response = await invokeTts('gemini-3.8-flash-tts');
-      } catch {
-        response = await invokeTts('gemini-3.8-flash-lite-tts');
-      }
-    } else {
-      throw err;
-    }
-  }
-
-  const inline = response.candidates?.[0]?.content?.parts?.[0]?.inlineData;
-  if (!inline?.data) {
-    throw new Error(
-      isArabic ? 'لم يتم استلام ملف صوتي من خدمة النطق الصوتي.' : 'No audio data returned from TTS service.'
-    );
-  }
-
-  return {
-    audioBase64: inline.data,
-    mimeType: inline.mimeType || 'audio/wav',
-  };
-}
+// Arabic TTS normalization and reel scene voiceover synthesis live in ./ttsAudioService.ts
 
 /**
  * Generates a crisp, scannable smart executive summary for an existing lesson
@@ -5072,229 +4694,7 @@ ${contextLines}`;
   return { executiveSummary, tokensUsed };
 }
 
-/**
- * Splits long narration scripts at natural sentence/paragraph boundaries so
- * multi-part Gemini 3.8 TTS clips sound seamless when concatenated.
- */
-function splitNarrationIntoTtsChunks(text: string, maxCharsPerChunk = 2100, maxChunks = 3): string[] {
-  const clean = text.replace(/\r\n/g, '\n').replace(/[ \t]+/g, ' ').trim();
-  if (!clean) return [];
-  if (clean.length <= maxCharsPerChunk) return [clean];
-
-  const segments = clean
-    .split(/(?<=[.!؟\n])\s+/)
-    .map((s) => s.trim())
-    .filter(Boolean);
-
-  const chunks: string[] = [];
-  let current = '';
-
-  for (const seg of segments) {
-    if (chunks.length >= maxChunks) break;
-    const candidate = current ? `${current} ${seg}` : seg;
-    if (candidate.length <= maxCharsPerChunk) {
-      current = candidate;
-    } else {
-      if (current) {
-        chunks.push(current);
-        current = seg.slice(0, maxCharsPerChunk);
-      } else {
-        chunks.push(seg.slice(0, maxCharsPerChunk));
-        current = '';
-      }
-    }
-  }
-  if (current && chunks.length < maxChunks) {
-    chunks.push(current);
-  }
-  return chunks.slice(0, maxChunks);
-}
-
-/**
- * Extracts raw PCM payload & header from a standard WAV buffer and concatenates
- * multiple Gemini 3.8 unary WAV buffers into one valid playable .wav file.
- */
-function extractWavDataSlice(wav: Buffer): { headerPrefix: Buffer; pcmData: Buffer } | null {
-  if (wav.length < 44) return null;
-  if (wav.toString('ascii', 0, 4) !== 'RIFF' || wav.toString('ascii', 8, 12) !== 'WAVE') {
-    return null;
-  }
-  let offset = 12;
-  while (offset + 8 <= wav.length) {
-    const chunkId = wav.toString('ascii', offset, offset + 4);
-    const chunkSize = wav.readUInt32LE(offset + 4);
-    const dataStart = offset + 8;
-    if (chunkId === 'data') {
-      const safeEnd = Math.min(wav.length, dataStart + chunkSize);
-      return {
-        headerPrefix: Buffer.from(wav.subarray(0, dataStart)),
-        pcmData: wav.subarray(dataStart, safeEnd),
-      };
-    }
-    offset = dataStart + chunkSize + (chunkSize % 2);
-  }
-  // Standard 44-byte WAV fallback
-  return {
-    headerPrefix: Buffer.from(wav.subarray(0, 44)),
-    pcmData: wav.subarray(44),
-  };
-}
-
-function wrapRawPcmAsWav(pcmData: Buffer, sampleRate = 24000, channels = 1, bitsPerSample = 16): Buffer {
-  const byteRate = sampleRate * channels * (bitsPerSample / 8);
-  const blockAlign = channels * (bitsPerSample / 8);
-  const header = Buffer.alloc(44);
-  header.write('RIFF', 0, 'ascii');
-  header.writeUInt32LE(36 + pcmData.length, 4);
-  header.write('WAVE', 8, 'ascii');
-  header.write('fmt ', 12, 'ascii');
-  header.writeUInt32LE(16, 16); // PCM fmt chunk size
-  header.writeUInt16LE(1, 20); // AudioFormat = PCM
-  header.writeUInt16LE(channels, 22);
-  header.writeUInt32LE(sampleRate, 24);
-  header.writeUInt32LE(byteRate, 28);
-  header.writeUInt16LE(blockAlign, 32);
-  header.writeUInt16LE(bitsPerSample, 34);
-  header.write('data', 36, 'ascii');
-  header.writeUInt32LE(pcmData.length, 40);
-  return Buffer.concat([header, pcmData]);
-}
-
-function ensureWavBuffer(raw: Buffer, mimeType?: string): Buffer {
-  if (raw.length >= 44 && raw.toString('ascii', 0, 4) === 'RIFF' && raw.toString('ascii', 8, 12) === 'WAVE') {
-    return raw;
-  }
-  const rateMatch = (mimeType || '').match(/rate=(\d+)/i);
-  const sampleRate = rateMatch ? Number(rateMatch[1]) || 24000 : 24000;
-  return wrapRawPcmAsWav(raw, sampleRate, 1, 16);
-}
-
-function concatenateWavBuffers(buffers: Buffer[]): Buffer {
-  if (buffers.length === 1) return buffers[0];
-  const parsed = buffers
-    .map((b) => extractWavDataSlice(b))
-    .filter((x): x is { headerPrefix: Buffer; pcmData: Buffer } => Boolean(x && x.pcmData.length > 0));
-
-  if (parsed.length === 0) return buffers[0];
-  if (parsed.length === 1) return buffers[0];
-
-  const header = Buffer.from(parsed[0].headerPrefix);
-  const combinedPcm = Buffer.concat(parsed.map((p) => p.pcmData));
-  const totalFileSizeMinus8 = header.length - 8 + combinedPcm.length;
-
-  header.writeUInt32LE(totalFileSizeMinus8, 4);
-  header.writeUInt32LE(combinedPcm.length, header.length - 4);
-  return Buffer.concat([header, combinedPcm]);
-}
-
-/**
- * Converts a teacher's Official Lesson Prep Plan or Lesson Summary into a single
- * downloadable WAV audio briefing via Gemini 3.8 Flash Lite TTS (`v1beta`).
- */
-export async function generateLessonAudioBriefing(params: {
-  text: string;
-  mode: 'prep_plan' | 'lesson_summary';
-  voiceName: ReelVoiceName;
-  language: 'ar' | 'en';
-}): Promise<{ audioBase64: string; mimeType: string; chunkCount: number }> {
-  const ttsAi = getTtsAIClient();
-  const isArabic = hasDominantArabic(params.text) || params.language !== 'en';
-  const preparedText = isArabic ? normalizeTextForArabicTts(params.text) : params.text.trim();
-  const chunks = splitNarrationIntoTtsChunks(preparedText, isArabic ? 1050 : 1500, 6);
-
-  if (chunks.length === 0) {
-    throw new Error(isArabic ? 'لا يوجد نص كافٍ لتحويله إلى ملف صوتي.' : 'Not enough text to convert to audio.');
-  }
-
-  const stylePrompt =
-    params.mode === 'prep_plan'
-      ? isArabic
-        ? 'قراءة عربية فصحى واضحة وهادئة ومتزنة بصوت معلم يشرح خطة الدرس مع وقفات قصيرة طبيعية بين المراحل.'
-        : 'Calm, clear, well-paced educational coach briefing a teacher on their lesson preparation steps with comfortable pauses between stages'
-      : isArabic
-      ? 'قراءة عربية فصحى دافئة وواضحة وموجزة بصوت معلم يقدم ملخص الدرس.'
-      : 'Warm, articulate, concise educator delivering an executive lesson summary suitable for listening while commuting';
-
-  const synthesizeChunk = async (chunkText: string): Promise<Buffer> => {
-    const invokeChunk = (model: 'gemini-3.8-flash-lite-tts' | 'gemini-3.8-flash-tts') =>
-      ttsAi.models.generateContent({
-        model,
-        contents: [
-          {
-            role: 'user',
-            parts: [
-              {
-                text: chunkText,
-                speechMetadata: {
-                  style: stylePrompt,
-                },
-              },
-            ],
-          },
-        ],
-        config: {
-          responseModalities: ['AUDIO'],
-          speechConfig: {
-            languageCode: isArabic ? 'ar-EG' : 'en-US',
-            voiceConfig: {
-              prebuiltVoiceConfig: {
-                voiceName: params.voiceName || 'Kore',
-              },
-            },
-          },
-        },
-      });
-
-    let response;
-    try {
-      response = await invokeChunk('gemini-3.8-flash-lite-tts');
-    } catch (err) {
-      if (!isQuotaError(err) && isTransientApiError(err)) {
-        await new Promise((r) => setTimeout(r, 900));
-        try {
-          response = await invokeChunk('gemini-3.8-flash-tts');
-        } catch {
-          response = await invokeChunk('gemini-3.8-flash-lite-tts');
-        }
-      } else {
-        throw err;
-      }
-    }
-
-    const inline = response.candidates?.[0]?.content?.parts?.[0]?.inlineData;
-    if (!inline?.data) {
-      throw new Error(
-        isArabic
-          ? 'لم يتم استلام الصوت من خدمة النطق الصوتي. يرجى المحاولة مجددًا.'
-          : 'No audio data returned from the TTS service.'
-      );
-    }
-    return ensureWavBuffer(Buffer.from(inline.data, 'base64'), inline.mimeType);
-  };
-
-  // Run chunks with bounded concurrency (3) while preserving exact narrative order
-  const wavBuffers: Buffer[] = new Array(chunks.length);
-  const concurrency = Math.min(3, chunks.length);
-  let nextIdx = 0;
-
-  const workers = Array.from({ length: concurrency }, async () => {
-    while (true) {
-      const myIdx = nextIdx;
-      nextIdx += 1;
-      if (myIdx >= chunks.length) break;
-      wavBuffers[myIdx] = await synthesizeChunk(chunks[myIdx]);
-    }
-  });
-
-  await Promise.all(workers);
-
-  const finalWav = concatenateWavBuffers(wavBuffers);
-  return {
-    audioBase64: finalWav.toString('base64'),
-    mimeType: 'audio/wav',
-    chunkCount: wavBuffers.length,
-  };
-}
+// Narration chunking, WAV PCM helpers, and lesson audio briefing synthesis live in ./ttsAudioService.ts
 
 /**
  * Generates tailored AI classroom-enthusiasm coaching tips & quick energizers

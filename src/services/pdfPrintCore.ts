@@ -28,7 +28,7 @@ export function escapePrintHtml(input: unknown): string {
 export function isSafePrintImageUrl(url: string | undefined | null): boolean {
   const trimmed = (url || '').trim();
   if (!trimmed) return false;
-  if (trimmed.startsWith('data:image/')) return true;
+  if (/^data:image\/(png|jpeg|jpg|webp|gif);base64,/i.test(trimmed)) return true;
   if (trimmed.startsWith('/') && !trimmed.startsWith('//')) return true;
   try {
     const parsed = new URL(trimmed);
@@ -98,8 +98,12 @@ export function printHtmlViaHiddenIframe(
     return;
   }
 
+  const safeHtml = String(html || '')
+    .replace(/<script[\s\S]*?<\/script>/gi, '')
+    .replace(/<(?:iframe|object|embed)[\s\S]*?(?:<\/(?:iframe|object|embed)>|\/>|>)/gi, '');
+
   doc.open();
-  doc.write(html);
+  doc.write(safeHtml);
   doc.close();
 
   const triggerPrint = () => {

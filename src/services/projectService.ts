@@ -30,6 +30,7 @@ import {
   clearOfflineTeacherCache,
   getCachedFullProjectById,
   loadTeacherLibraryOffline,
+  scheduleTeacherLibraryOfflineCache,
   upsertSingleCachedProjectOffline,
 } from './offlineStore';
 import {
@@ -340,9 +341,9 @@ function sortProjectsByUpdatedDesc(items: LessonProject[]): LessonProject[] {
   );
 }
 
-// Local offline cache for PWA support when network is unavailable
+// Local offline cache for PWA support when network is unavailable (idle-scheduled to avoid blocking mobile frames)
 export function saveProjectsOfflineCache(uid: string, projects: LessonProject[]) {
-  void cacheTeacherLibraryOffline(uid, projects);
+  scheduleTeacherLibraryOfflineCache(uid, projects);
 }
 
 export function loadProjectsOfflineCache(uid: string): LessonProject[] {

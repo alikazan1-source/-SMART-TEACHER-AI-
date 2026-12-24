@@ -15,6 +15,7 @@ import {
   subscribeTeacherInboxMessages,
 } from '../services/teacherMessagesService';
 import type { AppLanguage, TeacherMessageCategory, TeacherMessageRecord } from '../types/lesson';
+import { BidiChatText, resolveChatTextDir } from './BidiChatText';
 
 interface TeacherMessagesInboxBannerProps {
   uid: string;
@@ -225,7 +226,12 @@ export const TeacherMessagesInboxBanner: React.FC<TeacherMessagesInboxBannerProp
                       )}
                     </div>
                     <p
+                      dir={resolveChatTextDir(msg.subject, isRtl)}
                       className={`text-sm ${
+                        resolveChatTextDir(msg.subject, isRtl) === 'rtl'
+                          ? 'text-right chat-arabic-rtl'
+                          : 'text-left'
+                      } ${
                         isUnread
                           ? 'font-extrabold text-[#0B1F3A] dark:text-white'
                           : 'font-semibold text-slate-700 dark:text-slate-300'
@@ -244,8 +250,12 @@ export const TeacherMessagesInboxBanner: React.FC<TeacherMessagesInboxBannerProp
                 </button>
 
                 {isExpanded && (
-                  <div className="p-4 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-xs text-slate-700 dark:text-slate-200 leading-relaxed whitespace-pre-wrap">
-                    {msg.body}
+                  <div className="p-4 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800">
+                    <BidiChatText
+                      text={msg.body}
+                      defaultRtl={isRtl}
+                      className="text-xs text-slate-700 dark:text-slate-200"
+                    />
                   </div>
                 )}
               </div>

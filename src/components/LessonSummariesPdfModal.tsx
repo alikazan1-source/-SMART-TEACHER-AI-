@@ -425,6 +425,7 @@ export const LessonSummariesPdfModal: React.FC<LessonSummariesPdfModalProps> = (
                 <iframe
                   title={isRtl ? 'معاينة تقرير ملخصات الدروس' : 'Lesson Summaries PDF Preview'}
                   srcDoc={previewHtml}
+                  sandbox=""
                   className="w-full flex-1 border-0 bg-white"
                   style={{ minHeight: '620px' }}
                 />

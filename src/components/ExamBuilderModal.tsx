@@ -2075,6 +2075,7 @@ export const ExamBuilderModal: React.FC<ExamBuilderModalProps> = ({
                   <iframe
                     title={isRtl ? 'معاينة الاختبار الرسمي PDF' : 'Official Exam Paper Preview'}
                     srcDoc={previewHtml}
+                    sandbox=""
                     className="w-full flex-1 border-0 bg-white"
                     style={{ minHeight: '620px' }}
                   />

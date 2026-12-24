@@ -327,9 +327,9 @@ export const AuthPortal: React.FC<AuthPortalProps> = ({
       </header>
 
       {/* Main Entry Screen */}
-      <main className="flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 lg:px-10 py-5 sm:py-8 lg:py-10 grid grid-cols-1 lg:grid-cols-12 gap-6 lg:gap-8 items-stretch">
+      <main className="flex-1 max-w-7xl w-full mx-auto px-3 sm:px-6 lg:px-10 py-4 sm:py-8 lg:py-10 grid grid-cols-1 lg:grid-cols-12 gap-5 sm:gap-6 lg:gap-8 items-stretch">
         {/* Visual Editorial Panel */}
-        <section className="order-2 lg:order-1 lg:col-span-7 relative rounded-2xl overflow-hidden bg-[var(--brand-primary)] text-white flex flex-col justify-end min-h-[280px] sm:min-h-[360px] lg:min-h-[540px]">
+        <section className="order-2 lg:order-1 lg:col-span-7 relative rounded-2xl overflow-hidden bg-[var(--brand-primary)] text-white flex flex-col justify-end min-h-[260px] sm:min-h-[360px] lg:min-h-[540px]">
           {heroLoaded ? (
             <>
               <img
@@ -355,14 +355,14 @@ export const AuthPortal: React.FC<AuthPortalProps> = ({
 
           <div className="absolute inset-0 bg-gradient-to-t from-[#071529]/95 via-[#0B1F3A]/55 to-transparent pointer-events-none" />
 
-          <div className="relative z-10 p-5 sm:p-7 lg:p-10 space-y-4 sm:space-y-5">
+          <div className="relative z-10 p-4 sm:p-7 lg:p-10 space-y-4 sm:space-y-5">
             <div>
               <p className="text-xs font-semibold text-[var(--brand-accent)] mb-2">
                 {isRtl
                   ? 'المعلّم الذكي · منصة معلمي ومعلمات التربية الدينية'
                   : 'SMART TEACHER AI · Religious Education Platform'}
               </p>
-              <h1 className="text-xl sm:text-3xl font-extrabold leading-snug max-w-xl">
+              <h1 className="text-lg sm:text-3xl font-extrabold leading-snug max-w-xl">
                 {isRtl
                   ? 'حضّر درسك المعتمد، درسك التفاعلي، وعرض PowerPoint في دقائق.'
                   : 'Build your official lesson plan, interactive class, and PowerPoint deck in minutes.'}
@@ -396,7 +396,7 @@ export const AuthPortal: React.FC<AuthPortalProps> = ({
         </section>
 
         {/* Dedicated Teacher & Admin Sign-In / Registration Card */}
-        <section className="order-1 lg:order-2 lg:col-span-5 app-surface-card rounded-2xl p-5 sm:p-7 lg:p-8 flex flex-col justify-between transition-colors">
+        <section className="order-1 lg:order-2 lg:col-span-5 app-surface-card rounded-2xl p-4 sm:p-7 lg:p-8 flex flex-col justify-between transition-colors">
           <div>
             {/* Primary Role Switcher: Teacher vs Admin */}
             <div className="mb-5">
@@ -407,7 +407,7 @@ export const AuthPortal: React.FC<AuthPortalProps> = ({
                 <button
                   type="button"
                   onClick={() => handleSelectRole('teacher')}
-                  className={`flex items-center justify-center gap-2 py-2.5 px-3 rounded-lg text-xs font-extrabold transition-colors whitespace-nowrap ${
+                  className={`flex items-center justify-center gap-2 min-h-[44px] sm:min-h-0 py-2.5 px-3 rounded-lg text-xs font-extrabold transition-colors whitespace-nowrap ${
                     !isAdminTab
                       ? 'bg-[var(--brand-primary)] text-white shadow-sm'
                       : 'text-slate-600 dark:text-slate-300 hover:text-[#0B1F3A] dark:hover:text-white'
@@ -419,7 +419,7 @@ export const AuthPortal: React.FC<AuthPortalProps> = ({
                 <button
                   type="button"
                   onClick={() => handleSelectRole('admin')}
-                  className={`flex items-center justify-center gap-2 py-2.5 px-3 rounded-lg text-xs font-extrabold transition-colors whitespace-nowrap ${
+                  className={`flex items-center justify-center gap-2 min-h-[44px] sm:min-h-0 py-2.5 px-3 rounded-lg text-xs font-extrabold transition-colors whitespace-nowrap ${
                     isAdminTab
                       ? 'bg-[var(--brand-primary)] text-white shadow-sm'
                       : 'text-slate-600 dark:text-slate-300 hover:text-[#0B1F3A] dark:hover:text-white'
@@ -471,7 +471,7 @@ export const AuthPortal: React.FC<AuthPortalProps> = ({
                   type="button"
                   disabled={loading}
                   onClick={handleGoogleSignIn}
-                  className="w-full flex items-center justify-center gap-2.5 px-4 py-3 rounded-xl bg-[var(--brand-primary)] hover:bg-[var(--brand-primary-hover)] text-white text-sm font-extrabold transition-colors disabled:opacity-60"
+                  className="w-full flex items-center justify-center gap-2.5 min-h-[48px] px-4 py-3 rounded-xl bg-[var(--brand-primary)] hover:bg-[var(--brand-primary-hover)] text-white text-sm font-extrabold transition-colors disabled:opacity-60"
                 >
                   <Sparkles className="w-4 h-4 text-[var(--brand-accent)]" />
                   <span>

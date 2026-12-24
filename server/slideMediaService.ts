@@ -1,4 +1,5 @@
 import crypto from 'node:crypto';
+import dns from 'node:dns/promises';
 import fs from 'node:fs/promises';
 import net from 'node:net';
 import os from 'node:os';
@@ -431,14 +432,18 @@ export function sanitizeExternalIconSvg(rawSvg: string): string | null {
     .replace(/<!DOCTYPE[\s\S]*?>/gi, '')
     .replace(/<!--[\s\S]*?-->/g, '')
     .replace(/<script[\s\S]*?<\/script>/gi, '')
+    .replace(/<style[\s\S]*?<\/style>/gi, '')
     .replace(/<foreignObject[\s\S]*?<\/foreignObject>/gi, '')
     .replace(/<iframe[\s\S]*?<\/iframe>/gi, '')
     .replace(/<object[\s\S]*?<\/object>/gi, '')
     .replace(/<embed[\s\S]*?>/gi, '')
     .replace(/<image[\s\S]*?(?:\/>|<\/image>)/gi, '')
+    .replace(/<use[\s\S]*?(?:\/>|<\/use>)/gi, '')
+    .replace(/<animate[\s\S]*?(?:\/>|<\/animate>)/gi, '')
+    .replace(/<set[\s\S]*?(?:\/>|<\/set>)/gi, '')
     .replace(/\son[a-z]+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, '')
-    .replace(/(?:xlink:)?href\s*=\s*(?:"\s*(?:javascript:|data:|https?:)[^"]*"|'\s*(?:javascript:|data:|https?:)[^']*')/gi, '')
-    .replace(/javascript:/gi, '')
+    .replace(/(?:xlink:)?href\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, '')
+    .replace(/(?:javascript|vbscript|data)\s*:/gi, '')
     .trim();
 
   const svgMatch = cleaned.match(/<svg[\s\S]*<\/svg>/i);
@@ -463,6 +468,47 @@ export function sanitizeExternalIconSvg(rawSvg: string): string | null {
   return cleaned;
 }
 
+export function isPrivateOrReservedIp(rawIp: string): boolean {
+  const clean = (rawIp || '').trim().toLowerCase().replace(/^\[|\]$/g, '');
+  const ipVersion = net.isIP(clean);
+  if (ipVersion === 4) {
+    const parts = clean.split('.').map(Number);
+    if (parts.length !== 4 || parts.some((n) => Number.isNaN(n))) return true;
+    const [a, b] = parts;
+    return (
+      a === 0 ||
+      a === 10 ||
+      a === 127 ||
+      (a === 100 && b >= 64 && b <= 127) ||
+      (a === 169 && b === 254) ||
+      (a === 172 && b >= 16 && b <= 31) ||
+      (a === 192 && b === 168) ||
+      a >= 224
+    );
+  }
+  if (ipVersion === 6) {
+    if (
+      clean === '::1' ||
+      clean === '::' ||
+      clean.startsWith('fc') ||
+      clean.startsWith('fd') ||
+      clean.startsWith('fe80') ||
+      clean.startsWith('fe9') ||
+      clean.startsWith('fea') ||
+      clean.startsWith('feb') ||
+      clean.startsWith('ff')
+    ) {
+      return true;
+    }
+    if (clean.startsWith('::ffff:')) {
+      const mappedV4 = clean.slice(7);
+      return net.isIP(mappedV4) === 4 ? isPrivateOrReservedIp(mappedV4) : true;
+    }
+    return false;
+  }
+  return true;
+}
+
 /**
  * Strict SSRF guard: only allows public HTTPS URLs (blocks localhost, private IPv4/IPv6, link-local, metadata endpoints).
  */
@@ -485,38 +531,31 @@ export function isSafeExternalMediaUrl(rawUrl: string): boolean {
       return false;
     }
 
-    const ipVersion = net.isIP(host.replace(/^\[|\]$/g, ''));
-    if (ipVersion === 4) {
-      const parts = host.split('.').map(Number);
-      if (parts.length !== 4 || parts.some((n) => Number.isNaN(n))) return false;
-      const [a, b] = parts;
-      if (
-        a === 0 ||
-        a === 10 ||
-        a === 127 ||
-        (a === 100 && b >= 64 && b <= 127) ||
-        (a === 169 && b === 254) ||
-        (a === 172 && b >= 16 && b <= 31) ||
-        (a === 192 && b === 168) ||
-        a >= 224
-      ) {
-        return false;
-      }
-    } else if (ipVersion === 6) {
-      const clean6 = host.replace(/^\[|\]$/g, '');
-      if (
-        clean6 === '::1' ||
-        clean6 === '::' ||
-        clean6.startsWith('fc') ||
-        clean6.startsWith('fd') ||
-        clean6.startsWith('fe80') ||
-        clean6.startsWith('::ffff:')
-      ) {
-        return false;
-      }
+    const cleanHost = host.replace(/^\[|\]$/g, '');
+    if (net.isIP(cleanHost) !== 0 && isPrivateOrReservedIp(cleanHost)) {
+      return false;
     }
 
     return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Resolves the hostname via DNS and verifies every returned A/AAAA record is a public IP address,
+ * blocking DNS rebinding or wildcard-DNS SSRF (e.g. 169.254.169.254.nip.io -> cloud metadata).
+ */
+async function verifyPublicDnsForUrl(rawUrl: string): Promise<boolean> {
+  if (!isSafeExternalMediaUrl(rawUrl)) return false;
+  try {
+    const host = new URL(rawUrl).hostname.replace(/^\[|\]$/g, '');
+    if (net.isIP(host) !== 0) {
+      return !isPrivateOrReservedIp(host);
+    }
+    const records = await dns.lookup(host, { all: true, verbatim: true });
+    if (!Array.isArray(records) || records.length === 0) return false;
+    return records.every((rec) => !isPrivateOrReservedIp(rec.address));
   } catch {
     return false;
   }
@@ -1210,7 +1249,7 @@ export async function fetchSafeExternalImageAsBase64(
     let currentUrl = imageUrl;
     let resp: globalThis.Response | null = null;
     for (let hop = 0; hop <= 3; hop++) {
-      if (!isSafeExternalMediaUrl(currentUrl)) return null;
+      if (!(await verifyPublicDnsForUrl(currentUrl))) return null;
       const attempt = await fetch(currentUrl, {
         redirect: 'manual',
         headers: {
@@ -1225,7 +1264,7 @@ export async function fetchSafeExternalImageAsBase64(
         if (!locationHeader || hop === 3) return null;
         try {
           const nextUrl = new URL(locationHeader, currentUrl).toString();
-          if (!isSafeExternalMediaUrl(nextUrl)) return null;
+          if (!(await verifyPublicDnsForUrl(nextUrl))) return null;
           currentUrl = nextUrl;
           continue;
         } catch {

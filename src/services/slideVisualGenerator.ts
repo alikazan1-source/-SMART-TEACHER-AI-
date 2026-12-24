@@ -25,15 +25,20 @@ export function sanitizeIllustrationSvg(rawSvg: string | undefined): string {
   const match = rawSvg.match(/<svg[\s\S]*?<\/svg>/i);
   if (!match) return '';
   let svg = match[0];
-  // Remove unsafe tags and event handlers
+  // Remove unsafe tags, event handlers, and external/active URI schemes
   svg = svg
     .replace(/<script[\s\S]*?<\/script>/gi, '')
     .replace(/<foreignObject[\s\S]*?<\/foreignObject>/gi, '')
     .replace(/<iframe[\s\S]*?<\/iframe>/gi, '')
-    .replace(/\son[a-z]+\s*=\s*(['"])[\s\S]*?\1/gi, '')
-    .replace(/javascript:/gi, '')
-    .replace(/xlink:href\s*=\s*(['"])https?:[\s\S]*?\1/gi, '')
-    .replace(/href\s*=\s*(['"])https?:[\s\S]*?\1/gi, '');
+    .replace(/<style[\s\S]*?<\/style>/gi, '')
+    .replace(/<object[\s\S]*?<\/object>/gi, '')
+    .replace(/<embed[\s\S]*?(?:<\/embed>|\/>|>)/gi, '')
+    .replace(/<image[\s\S]*?(?:<\/image>|\/>|>)/gi, '')
+    .replace(/<use[\s\S]*?(?:<\/use>|\/>|>)/gi, '')
+    .replace(/<(?:animate|animateTransform|animateMotion|set)\b[\s\S]*?(?:<\/(?:animate|animateTransform|animateMotion|set)>|\/>|>)/gi, '')
+    .replace(/\son[a-z]+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, '')
+    .replace(/\s(?:xlink:)?href\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, '')
+    .replace(/(?:javascript|vbscript|data)\s*:/gi, '');
 
   if (!/viewBox=/i.test(svg)) {
     svg = svg.replace(/<svg/i, '<svg viewBox="0 0 600 420"');

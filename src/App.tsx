@@ -1,19 +1,22 @@
-import React, { lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react';
+import React, { lazy, Suspense, useCallback, useDeferredValue, useEffect, useMemo, useRef, useState, useTransition } from 'react';
 import heroShiaTeacherImg from './assets/images/hero_shia_teacher_1796387615792.jpg';
 import { onAuthStateChanged, sendEmailVerification, signOut, User } from 'firebase/auth';
 import {
   Archive,
   Award,
   BookOpen,
+  BookOpenCheck,
   CalendarDays,
   Camera,
   CheckCircle2,
   CheckSquare,
   ChevronDown,
+  ChevronUp,
   Clock,
   Compass,
   CopyPlus,
   FileDown,
+  FileSpreadsheet,
   FileUp,
   Folder,
   FolderDown,
@@ -28,6 +31,7 @@ import {
   LogOut,
   Menu,
   MessageSquare,
+  Mic,
   Moon,
   Palette,
   PanelLeftClose,
@@ -51,6 +55,7 @@ import {
 } from 'lucide-react';
 import { auth } from './services/firebase';
 import {
+  createProjectInCloud,
   deleteProjectFromCloud,
   ensureTeacherProfile,
   fetchFullLessonProjectById,
@@ -171,6 +176,9 @@ import { GlobalErrorFeedbackBanner } from './components/GlobalErrorFeedbackBanne
 import { ConnectivityMonitor } from './components/ConnectivityMonitor';
 import { AppBrandLogo } from './components/AppBrandLogo';
 import { SiteAccountBanner } from './components/SiteAccountBanner';
+import { SiteAppearanceDrawer } from './components/SiteAppearanceDrawer';
+import { NavbarAutoSaveBadge } from './components/NavbarAutoSaveBadge';
+import { reportCloudAutoSaveState } from './services/cloudSyncStatusBus';
 import { GroupMessagesHeaderButton } from './components/GroupMessagesHeaderButton';
 import { AdminBroadcastNotifier } from './components/AdminBroadcastNotifier';
 import { OfflineBanner, PWAInstallButton, PWAUpdateBanner } from './components/PWAControls';
@@ -181,6 +189,13 @@ import type {
 } from './components/AuthPortal';
 import type { WorkspaceTab } from './components/ProjectWorkspace';
 import { DailyAiUsageWidget } from './components/DailyAiUsageWidget';
+import { LessonLibraryRowCard } from './components/LessonLibraryRowCard';
+import {
+  getAdaptiveLibraryBatchSize,
+  getProjectSearchHaystack,
+  isDataSaverOrSlowConnection,
+  sliceGroupedProjectsByLimit,
+} from './utils/libraryPerformance';
 import {
   SMART_FOLDER_ALL,
   SMART_FOLDER_INCOMPLETE,
@@ -199,8 +214,6 @@ import {
   resolveInstantWorkspaceProject,
 } from './utils/workspaceNavigationHelper';
 
-const PENDING_LOGIN_META_KEY = 'smart_teacher_pending_login_meta_v1';
-const SIDEBAR_COLLAPSED_STORAGE_KEY = 'smart_teacher_sidebar_collapsed_v1';
 import {
   clearSitePresence,
   PRESENCE_HEARTBEAT_MS,
@@ -212,24 +225,20 @@ import {
   LATEST_SITE_UPDATES,
   SITE_LAST_UPDATED_ISO,
 } from './utils/siteUpdateInfo';
-
-const ONBOARDING_STORAGE_KEY_PREFIX = 'smart_teacher_ai_onboarding_done_v1_';
-
-function hasCompletedOnboardingTour(userId: string): boolean {
-  try {
-    return localStorage.getItem(`${ONBOARDING_STORAGE_KEY_PREFIX}${userId}`) === '1';
-  } catch {
-    return false;
-  }
-}
-
-function markOnboardingTourCompleted(userId: string): void {
-  try {
-    localStorage.setItem(`${ONBOARDING_STORAGE_KEY_PREFIX}${userId}`, '1');
-  } catch {
-    // Ignore storage restriction in private frames
-  }
-}
+import {
+  extractFirestoreMillis,
+  formatTimestamp,
+  hasCompletedOnboardingTour,
+  markOnboardingTourCompleted,
+  parseHashRoute,
+  PENDING_LOGIN_META_KEY,
+  sectionToHash,
+  SIDEBAR_COLLAPSED_STORAGE_KEY,
+  type NavSection,
+  type TopRoute,
+} from './services/appRouteUtils';
+import { AppSidebarNav } from './components/AppSidebarNav';
+import { AppMobileBottomNav } from './components/AppMobileBottomNav';
 
 const OnboardingTour = lazy(() =>
   import('./components/OnboardingTour').then((m) => ({ default: m.OnboardingTour }))
@@ -323,6 +332,12 @@ const BulkQrBadgesModal = lazy(() =>
   }))
 );
 import { LessonLibraryBulkBar } from './components/LessonLibraryBulkBar';
+import { HeroQuickNotesWidget } from './components/HeroQuickNotesWidget';
+const ExecutedLessonsAnalyticsModal = lazy(() =>
+  import('./components/ExecutedLessonsAnalyticsModal').then((m) => ({
+    default: m.ExecutedLessonsAnalyticsModal,
+  }))
+);
 const GlobalQuickSearchModal = lazy(() =>
   import('./components/GlobalQuickSearchModal').then((m) => ({
     default: m.GlobalQuickSearchModal,
@@ -349,6 +364,16 @@ const RecentTeacherLessonsFeed = lazy(() =>
     default: m.RecentTeacherLessonsFeed,
   }))
 );
+const VoiceToLessonModal = lazy(() =>
+  import('./components/VoiceToLessonModal').then((m) => ({
+    default: m.VoiceToLessonModal,
+  }))
+);
+const ApprovedCurriculumModal = lazy(() =>
+  import('./components/ApprovedCurriculumModal').then((m) => ({
+    default: m.ApprovedCurriculumModal,
+  }))
+);
 
 const LazyFallback: React.FC<{ isRtl?: boolean }> = ({ isRtl = true }) => (
   <div className="min-h-[320px] flex items-center justify-center p-8">
@@ -359,113 +384,7 @@ const LazyFallback: React.FC<{ isRtl?: boolean }> = ({ isRtl = true }) => (
   </div>
 );
 
-type NavSection =
-  | 'dashboard'
-  | 'executed-projects'
-  | 'lesson-bank'
-  | 'downloads'
-  | 'calendar'
-  | 'student-tools'
-  | 'new'
-  | 'library'
-  | 'presentations'
-  | 'interactive'
-  | 'questions'
-  | 'templates'
-  | 'messages'
-  | 'invite'
-  | 'settings'
-  | 'admin';
-
-type TopRoute = 'home' | 'login' | 'register' | 'reset' | 'app';
-
-function parseHashRoute(): { route: TopRoute; section: NavSection } {
-  const hash = (window.location.hash || '#/').replace(/^#/, '');
-  if (hash === '/about') return { route: 'home', section: 'dashboard' };
-  if (hash === '/login' || hash === '/' || hash === '') return { route: 'login', section: 'dashboard' };
-  if (hash === '/register') return { route: 'register', section: 'dashboard' };
-  if (hash === '/reset') return { route: 'reset', section: 'dashboard' };
-  if (hash === '/dashboard') return { route: 'app', section: 'dashboard' };
-  if (hash === '/executed-projects') return { route: 'app', section: 'executed-projects' };
-  if (hash === '/lesson-bank') return { route: 'app', section: 'lesson-bank' };
-  if (hash === '/downloads') return { route: 'app', section: 'downloads' };
-  if (hash === '/calendar') return { route: 'app', section: 'calendar' };
-  if (hash === '/student-tools') return { route: 'app', section: 'student-tools' };
-  if (hash === '/new-project') return { route: 'app', section: 'new' };
-  if (hash === '/library') return { route: 'app', section: 'executed-projects' };
-  if (hash === '/presentations') return { route: 'app', section: 'presentations' };
-  if (hash === '/interactive') return { route: 'app', section: 'interactive' };
-  if (hash === '/questions') return { route: 'app', section: 'questions' };
-  if (hash === '/templates') return { route: 'app', section: 'templates' };
-  if (hash === '/messages') return { route: 'app', section: 'messages' };
-  if (hash === '/invite') return { route: 'app', section: 'invite' };
-  if (hash === '/settings') return { route: 'app', section: 'settings' };
-  if (hash === '/admin') return { route: 'app', section: 'admin' };
-  return { route: 'login', section: 'dashboard' };
-}
-
-function sectionToHash(sec: NavSection): string {
-  switch (sec) {
-    case 'executed-projects':
-    case 'library':
-      return '#/executed-projects';
-    case 'lesson-bank':
-      return '#/lesson-bank';
-    case 'downloads':
-      return '#/downloads';
-    case 'calendar':
-      return '#/calendar';
-    case 'student-tools':
-      return '#/student-tools';
-    case 'new':
-      return '#/new-project';
-    case 'presentations':
-      return '#/presentations';
-    case 'interactive':
-      return '#/interactive';
-    case 'questions':
-      return '#/questions';
-    case 'templates':
-      return '#/templates';
-    case 'messages':
-      return '#/messages';
-    case 'invite':
-      return '#/invite';
-    case 'settings':
-      return '#/settings';
-    case 'admin':
-      return '#/admin';
-    default:
-      return '#/dashboard';
-  }
-}
-
-function formatTimestamp(ts: unknown, lang: AppLanguage): string {
-  if (!ts) return lang === 'ar' ? 'حديثًا' : 'Recent';
-  if (typeof ts === 'object' && ts !== null && 'toDate' in ts && typeof (ts as { toDate: () => Date }).toDate === 'function') {
-    return (ts as { toDate: () => Date }).toDate().toLocaleDateString(lang === 'ar' ? 'ar-SA' : 'en-US', {
-      year: 'numeric',
-      month: 'short',
-      day: 'numeric',
-    });
-  }
-  return lang === 'ar' ? 'حديثًا' : 'Recent';
-}
-
-function extractFirestoreMillis(ts: unknown): number {
-  if (!ts) return 0;
-  if (typeof ts === 'object' && ts !== null && 'toMillis' in ts && typeof (ts as { toMillis: () => number }).toMillis === 'function') {
-    try {
-      return (ts as { toMillis: () => number }).toMillis();
-    } catch {
-      return 0;
-    }
-  }
-  if (typeof ts === 'object' && ts !== null && 'seconds' in ts && typeof (ts as { seconds: number }).seconds === 'number') {
-    return (ts as { seconds: number }).seconds * 1000;
-  }
-  return 0;
-}
+// Hash routing and Firestore timestamp utilities are imported from ./services/appRouteUtils
 
 function SmartTeacherPlatform({
   lang,
@@ -478,6 +397,7 @@ function SmartTeacherPlatform({
   const initialParsed = useMemo(() => parseHashRoute(), []);
 
   const [appearance, setAppearance] = useState<AppearanceSettings>(() => loadAppearanceSettings());
+  const [appearanceDrawerOpen, setAppearanceDrawerOpen] = useState(false);
   const [, setInviteGamificationTick] = useState(0);
   const [projectsReloadTick, setProjectsReloadTick] = useState(0);
   const [user, setUser] = useState<User | null>(null);
@@ -566,6 +486,25 @@ function SmartTeacherPlatform({
   const [wizardInitialMode, setWizardInitialMode] = useState<'quick' | 'detailed'>('quick');
   const [pendingUploadFiles, setPendingUploadFiles] = useState<File[]>([]);
   const [pendingInitialNotes, setPendingInitialNotes] = useState<string>('');
+  const [heroQuickNotes, setHeroQuickNotes] = useState<string>(() => {
+    try {
+      return localStorage.getItem('smart_teacher_hero_quick_notes_v1') || '';
+    } catch {
+      return '';
+    }
+  });
+  const handleHeroQuickNotesChange = (next: string) => {
+    setHeroQuickNotes(next);
+    try {
+      if (next) {
+        localStorage.setItem('smart_teacher_hero_quick_notes_v1', next);
+      } else {
+        localStorage.removeItem('smart_teacher_hero_quick_notes_v1');
+      }
+    } catch {
+      // Ignore storage quota or private-mode restrictions
+    }
+  };
   const [pendingRequestedOutputs, setPendingRequestedOutputs] = useState<RequestedLessonOutput[] | undefined>(undefined);
   const [homeDragOver, setHomeDragOver] = useState(false);
   const [showLatestUpdates, setShowLatestUpdates] = useState(false);
@@ -599,11 +538,23 @@ function SmartTeacherPlatform({
   const [quickSearchOpen, setQuickSearchOpen] = useState(false);
   const [summariesPdfModalOpen, setSummariesPdfModalOpen] = useState(false);
   const [summariesPdfOverrideProjects, setSummariesPdfOverrideProjects] = useState<LessonProject[] | null>(null);
+  const [exportingExcel, setExportingExcel] = useState(false);
+  const [exportingActivityPdf, setExportingActivityPdf] = useState(false);
+  const [activityReportPeriod, setActivityReportPeriod] = useState<'all' | '30d' | '7d'>('all');
   const [bulkSelectMode, setBulkSelectMode] = useState(false);
   const [selectedLibraryIds, setSelectedLibraryIds] = useState<Record<string, boolean>>({});
   const [bulkActionBusy, setBulkActionBusy] = useState<string | null>(null);
   const [bulkStatusMessage, setBulkStatusMessage] = useState<string | null>(null);
   const [bulkQrModalOpen, setBulkQrModalOpen] = useState(false);
+  const [analyticsModalOpen, setAnalyticsModalOpen] = useState(false);
+  const [voicePrepOpen, setVoicePrepOpen] = useState(false);
+  const [approvedCurriculumOpen, setApprovedCurriculumOpen] = useState(false);
+  const [showAdvancedDashboard, setShowAdvancedDashboard] = useState(false);
+  const libraryBatchSize = useMemo(() => getAdaptiveLibraryBatchSize(), []);
+  const [libraryRenderLimit, setLibraryRenderLimit] = useState<number>(() => getAdaptiveLibraryBatchSize());
+  const deferredSearchQuery = useDeferredValue(searchQuery);
+  const [, startLibraryTransition] = useTransition();
+  const libraryRevealSentinelRef = useRef<HTMLDivElement | null>(null);
   const [generatingSummaryProjectId, setGeneratingSummaryProjectId] = useState<string | null>(null);
 
   useEffect(() => {
@@ -1325,8 +1276,9 @@ function SmartTeacherPlatform({
     let prevDirSig = '';
     let prevDirStatus: string | null = null;
 
-    const unsubDirectory = userEmail
-      ? subscribeOwnTeacherDirectoryEntry(userEmail, (nextEntry) => {
+    const unsubDirectory =
+      userEmail && emailVerifiedFlag
+        ? subscribeOwnTeacherDirectoryEntry(userEmail, (nextEntry) => {
           setOwnDirectoryEntry(nextEntry);
           const nextSig = nextEntry
             ? JSON.stringify({
@@ -1442,15 +1394,25 @@ function SmartTeacherPlatform({
     if (!authReady || !user || !emailVerifiedFlag || !profileHydratedRef.current) return;
     const serialized = JSON.stringify(appearance);
     if (serialized === lastSyncedAppearanceJsonRef.current) return;
+    reportCloudAutoSaveState({
+      phase: typeof navigator !== 'undefined' && navigator.onLine === false ? 'offline' : 'pending',
+    });
     const timer = window.setTimeout(() => {
       lastSyncedAppearanceJsonRef.current = serialized;
       if (typeof navigator !== 'undefined' && navigator.onLine === false) {
         queueProfilePatchForSync(user.uid, { appearance });
+        reportCloudAutoSaveState({ phase: 'offline' });
         return;
       }
-      void updateTeacherProfile(user.uid, { appearance }).catch(() => {
-        queueProfilePatchForSync(user.uid, { appearance });
-      });
+      reportCloudAutoSaveState({ phase: 'saving' });
+      void updateTeacherProfile(user.uid, { appearance })
+        .then(() => {
+          reportCloudAutoSaveState({ phase: 'synced', lastSyncedAt: Date.now() });
+        })
+        .catch(() => {
+          queueProfilePatchForSync(user.uid, { appearance });
+          reportCloudAutoSaveState({ phase: 'queued' });
+        });
     }, 1200);
     return () => window.clearTimeout(timer);
   }, [authReady, user, emailVerifiedFlag, appearance]);
@@ -1812,9 +1774,14 @@ function SmartTeacherPlatform({
     return counts;
   }, [projects]);
 
+  const folderById = useMemo(() => {
+    const map = new Map<string, LessonFolder>();
+    lessonFolders.forEach((f) => map.set(f.id, f));
+    return map;
+  }, [lessonFolders]);
+
   const visibleProjects = useMemo(() => {
-    const q = searchQuery.trim().toLowerCase();
-    const validFolderIds = new Set(lessonFolders.map((f) => f.id));
+    const q = deferredSearchQuery.trim().toLowerCase();
     return projects.filter((p) => {
       const matchesStatus = statusFilter === 'all' || p.status === statusFilter;
       const matchesStage = stageFilter === 'all' || inferStageId(p.stage, p.grade) === stageFilter;
@@ -1824,7 +1791,7 @@ function SmartTeacherPlatform({
 
       let matchesFolder = true;
       if (folderFilter === SMART_FOLDER_UNFILED) {
-        matchesFolder = !p.folderId || !validFolderIds.has(p.folderId);
+        matchesFolder = !p.folderId || !folderById.has(p.folderId);
       } else if (folderFilter === SMART_FOLDER_INCOMPLETE) {
         matchesFolder = computeLessonCompletenessTasks(p, lang).completionPercent < 100;
       } else if (folderFilter === SMART_FOLDER_UPCOMING) {
@@ -1833,13 +1800,7 @@ function SmartTeacherPlatform({
         matchesFolder = p.folderId === folderFilter;
       }
 
-      const matchesSearch =
-        !q ||
-        p.title.toLowerCase().includes(q) ||
-        p.subject.toLowerCase().includes(q) ||
-        (p.grade || '').toLowerCase().includes(q) ||
-        (p.stage || '').toLowerCase().includes(q) ||
-        (p.semester || '').toLowerCase().includes(q);
+      const matchesSearch = !q || getProjectSearchHaystack(p).includes(q);
       return (
         matchesStatus &&
         matchesStage &&
@@ -1851,9 +1812,9 @@ function SmartTeacherPlatform({
     });
   }, [
     projects,
-    lessonFolders,
+    folderById,
     folderFilter,
-    searchQuery,
+    deferredSearchQuery,
     statusFilter,
     stageFilter,
     gradeFilter,
@@ -1871,6 +1832,89 @@ function SmartTeacherPlatform({
     });
     return Array.from(map.entries());
   }, [visibleProjects, lang]);
+
+  const slicedGroupedByGrade = useMemo(
+    () => sliceGroupedProjectsByLimit(groupedByGrade, libraryRenderLimit),
+    [groupedByGrade, libraryRenderLimit]
+  );
+
+  // Reset rendered DOM slice cleanly whenever search/filter/view changes to keep low-end phones snappy
+  useEffect(() => {
+    setLibraryRenderLimit(libraryBatchSize);
+  }, [
+    libraryBatchSize,
+    deferredSearchQuery,
+    statusFilter,
+    stageFilter,
+    gradeFilter,
+    semesterFilter,
+    folderFilter,
+    groupByGrade,
+  ]);
+
+  // Smoothly reveal next already-loaded local batch on scroll (0 extra Firestore reads)
+  const hasMoreLocalLessonsToReveal = visibleProjects.length > libraryRenderLimit;
+  useEffect(() => {
+    if (!hasMoreLocalLessonsToReveal) return;
+    const node = libraryRevealSentinelRef.current;
+    if (!node || typeof IntersectionObserver === 'undefined') return;
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((e) => e.isIntersecting)) {
+          startLibraryTransition(() => {
+            setLibraryRenderLimit((prev) => prev + libraryBatchSize);
+          });
+        }
+      },
+      { rootMargin: '280px 0px' }
+    );
+    observer.observe(node);
+    return () => observer.disconnect();
+  }, [hasMoreLocalLessonsToReveal, libraryBatchSize, groupByGrade, section]);
+
+  const libraryRowHandlersRef = useRef<{
+    prefetch: (p: LessonProject) => void;
+    toggleSelect: (id: string) => void;
+    openProject: (p: LessonProject, tab: WorkspaceTab) => void;
+    generateSummary: (p: LessonProject) => void;
+    openAudio: (p: LessonProject) => void;
+    assignFolder: (p: LessonProject, folderId: string) => void;
+    openQr: (p: LessonProject) => void;
+    openShare: (p: LessonProject) => void;
+    openAdapt: (p: LessonProject) => void;
+    confirmDelete: (p: LessonProject) => void;
+  } | null>(null);
+
+  const stableLibraryPrefetch = useCallback((p: LessonProject) => {
+    libraryRowHandlersRef.current?.prefetch(p);
+  }, []);
+  const stableLibraryToggleSelect = useCallback((id: string) => {
+    libraryRowHandlersRef.current?.toggleSelect(id);
+  }, []);
+  const stableLibraryOpenProject = useCallback((p: LessonProject, tab: WorkspaceTab) => {
+    libraryRowHandlersRef.current?.openProject(p, tab);
+  }, []);
+  const stableLibraryGenerateSummary = useCallback((p: LessonProject) => {
+    libraryRowHandlersRef.current?.generateSummary(p);
+  }, []);
+  const stableLibraryOpenAudio = useCallback((p: LessonProject) => {
+    libraryRowHandlersRef.current?.openAudio(p);
+  }, []);
+  const stableLibraryAssignFolder = useCallback((p: LessonProject, folderId: string) => {
+    libraryRowHandlersRef.current?.assignFolder(p, folderId);
+  }, []);
+  const stableLibraryOpenQr = useCallback((p: LessonProject) => {
+    libraryRowHandlersRef.current?.openQr(p);
+  }, []);
+  const stableLibraryOpenShare = useCallback((p: LessonProject) => {
+    libraryRowHandlersRef.current?.openShare(p);
+  }, []);
+  const stableLibraryOpenAdapt = useCallback((p: LessonProject) => {
+    libraryRowHandlersRef.current?.openAdapt(p);
+  }, []);
+  const stableLibraryConfirmDelete = useCallback((p: LessonProject) => {
+    libraryRowHandlersRef.current?.confirmDelete(p);
+  }, []);
 
   const selectedLibraryProjects = useMemo(
     () => visibleProjects.filter((p) => Boolean(selectedLibraryIds[p.id])),
@@ -2193,6 +2237,7 @@ function SmartTeacherPlatform({
   };
 
   const prefetchProjectForWorkspace = (proj?: LessonProject | null) => {
+    if (isDataSaverOrSlowConnection()) return;
     void preloadProjectWorkspace();
     if (!proj || !proj.isLightweightIndex || isDemoSession || proj.isDemoSample || !user) {
       return;
@@ -2528,7 +2573,7 @@ function SmartTeacherPlatform({
     // Materialize mobile content:// handles into RAM immediately before navigating to the wizard
     const picked = await Promise.all(
       rawFiles
-        .slice(0, 4)
+        .slice(0, 10)
         .map(async (f) => {
           try {
             const buf = await f.arrayBuffer();
@@ -2543,6 +2588,9 @@ function SmartTeacherPlatform({
         })
     );
     setPendingUploadFiles(picked);
+    if (heroQuickNotes.trim()) {
+      setPendingInitialNotes(heroQuickNotes.trim());
+    }
     setWizardInitialMode('quick');
     navigateToHash(sectionToHash('new'));
   };
@@ -2711,6 +2759,119 @@ function SmartTeacherPlatform({
     setBulkSelectMode(false);
     setSelectedLibraryIds({});
     setBulkStatusMessage(null);
+  };
+
+  const handleExportCurrentLessonsExcel = async (
+    targetList?: LessonProject[],
+    explicitFilterLabel?: string
+  ) => {
+    const listToExport = targetList ?? visibleProjects;
+    if (listToExport.length === 0 || exportingExcel) return;
+    setExportingExcel(true);
+    try {
+      let filterLabel = explicitFilterLabel;
+      if (!filterLabel && !targetList) {
+        const parts: string[] = [];
+        if (stageFilter !== 'all') {
+          const st = CURRICULUM_STAGES.find((s) => s.id === stageFilter);
+          if (st) parts.push(isRtl ? st.labelAr : st.labelEn);
+        }
+        if (gradeFilter !== 'all') parts.push(gradeFilter);
+        if (semesterFilter !== 'all') {
+          const sem = SEMESTERS_LIST.find((s) => s.id === semesterFilter);
+          if (sem) parts.push(isRtl ? sem.labelAr : sem.labelEn);
+        }
+        if (statusFilter !== 'all') parts.push(statusFilter);
+        if (folderFilter !== SMART_FOLDER_ALL) {
+          const folder = lessonFolders.find((f) => f.id === folderFilter);
+          if (folder?.name) parts.push(folder.name);
+        }
+        if (searchQuery.trim()) parts.push(`"${searchQuery.trim()}"`);
+        if (parts.length > 0) {
+          filterLabel = isRtl
+            ? `تصفية نشطة: ${parts.join(' • ')}`
+            : `Active filters: ${parts.join(' • ')}`;
+        }
+      }
+
+      const { exportLessonsListToExcel } = await import('./services/lessonsExcelExporter');
+      const result = await exportLessonsListToExcel({
+        projects: listToExport,
+        teacher: effectiveProfile,
+        lang,
+        filterLabel,
+      });
+
+      pushExportConfirmToast(
+        isRtl ? 'تم تصدير جدول Excel المنسّق بنجاح' : 'Formatted Excel Export Complete',
+        isRtl
+          ? `تم تنزيل ${result.fileName} (${result.rowCount} درس عبر ${result.gradeGroupsCount} صف/مجموعة مع تفاصيل المعلم).`
+          : `Downloaded ${result.fileName} (${result.rowCount} lessons across ${result.gradeGroupsCount} grade group(s) with teacher details).`
+      );
+    } catch (err) {
+      console.error('Excel export failed:', err);
+      pushExportConfirmToast(
+        isRtl ? 'تعذّر تصدير ملف Excel' : 'Excel Export Failed',
+        isRtl
+          ? 'حدث خطأ أثناء إنشاء جدول البيانات. يُرجى المحاولة مجددًا.'
+          : 'An error occurred while generating the spreadsheet. Please try again.'
+      );
+    } finally {
+      setExportingExcel(false);
+    }
+  };
+
+  const handleExportActivityReportPdf = async (
+    periodOverride?: 'all' | '30d' | '7d'
+  ) => {
+    const selectedPeriod = periodOverride ?? activityReportPeriod;
+    const allDashboardProjects = [
+      ...projects,
+      ...collaboratedProjects.filter((cp) => !projects.some((p) => p.id === cp.id)),
+    ];
+    if (allDashboardProjects.length === 0 || exportingActivityPdf) return;
+    setExportingActivityPdf(true);
+    try {
+      const mod = await import('./services/activityReportPdfExporter');
+      try {
+        const result = await mod.downloadActivityReportPdf({
+          projects: allDashboardProjects,
+          teacher: effectiveProfile,
+          lang,
+          period: selectedPeriod,
+        });
+        pushExportConfirmToast(
+          isRtl ? 'تم تصدير تقرير الأنشطة (PDF) بنجاح' : 'Activity Report PDF Exported',
+          isRtl
+            ? `تم تنزيل ${result.fileName} (${result.lessonsCount} درس · ${result.eventsCount} حدث نشاط · ${result.pageCount} صفحة).`
+            : `Downloaded ${result.fileName} (${result.lessonsCount} lessons · ${result.eventsCount} activity events · ${result.pageCount} page(s)).`
+        );
+      } catch (renderErr) {
+        console.warn('Direct PDF canvas render fallback to print dialog:', renderErr);
+        mod.printActivityReportPdf({
+          projects: allDashboardProjects,
+          teacher: effectiveProfile,
+          lang,
+          period: selectedPeriod,
+        });
+        pushExportConfirmToast(
+          isRtl ? 'تم فتح نافذة حفظ تقرير الأنشطة (PDF)' : 'Activity Report Print-to-PDF Ready',
+          isRtl
+            ? 'اختر «حفظ بتنسيق PDF» من نافذة الطباعة لحفظ التقرير المنسّق.'
+            : 'Choose "Save as PDF" in the print dialog to save the formatted report.'
+        );
+      }
+    } catch (err) {
+      console.error('Activity report PDF export failed:', err);
+      pushExportConfirmToast(
+        isRtl ? 'تعذّر تصدير تقرير الأنشطة (PDF)' : 'Activity Report PDF Export Failed',
+        isRtl
+          ? 'حدث خطأ أثناء تجهيز ملف PDF. يُرجى المحاولة مجددًا.'
+          : 'An error occurred while preparing the PDF report. Please try again.'
+      );
+    } finally {
+      setExportingActivityPdf(false);
+    }
   };
 
   const handleBulkMoveToFolder = async (targetFolderId: string) => {
@@ -3322,262 +3483,56 @@ function SmartTeacherPlatform({
       )}
 
       <div className="flex-1 flex min-h-0 w-full max-w-full">
-        {/* Mobile Backdrop */}
-        {mobileMenuOpen && (
-          <div
-            onClick={() => setMobileMenuOpen(false)}
-            className="fixed inset-0 z-40 bg-black/55 backdrop-blur-[1px] lg:hidden"
-          />
-        )}
-
-        {/* Responsive RTL Sidebar — supports compact desktop icon rail for extra workspace width */}
-        <aside
-          aria-label={isRtl ? 'القائمة الجانبية' : 'Sidebar navigation'}
-          className={`${
-            mobileMenuOpen
-              ? `fixed inset-y-0 z-50 flex w-[min(84vw,288px)] shadow-2xl ${isRtl ? 'right-0' : 'left-0'}`
-              : 'hidden'
-          } lg:sticky lg:top-0 lg:h-screen lg:z-auto lg:flex ${
-            sidebarCollapsed ? 'lg:w-[76px]' : 'lg:w-[264px]'
-          } lg:shrink-0 lg:shadow-none bg-gradient-to-b from-[var(--brand-primary)] via-[var(--brand-primary)] to-[#071529] text-white flex-col no-print transition-[width] duration-200 border-e border-white/[0.07]`}
-        >
-          <div
-            className={`${
-              sidebarCollapsed ? 'lg:px-3 lg:flex-col lg:justify-center lg:gap-2.5' : 'px-4 justify-between gap-2'
-            } py-3.5 border-b border-white/10 flex items-center`}
-          >
-            <AppBrandLogo
-              lang={lang}
-              variant="sidebar"
-              iconOnly={sidebarCollapsed}
-              onClick={() => handleNavClick('dashboard')}
-            />
-            <button
-              type="button"
-              onClick={toggleSidebarCollapsed}
-              title={
-                sidebarCollapsed
-                  ? isRtl
-                    ? 'توسيع القائمة الجانبية'
-                    : 'Expand sidebar'
-                  : isRtl
-                  ? 'تصغير القائمة الجانبية لتوسيع مساحة العمل'
-                  : 'Collapse sidebar for wider workspace'
+        <AppSidebarNav
+          lang={lang}
+          isRtl={isRtl}
+          mobileMenuOpen={mobileMenuOpen}
+          sidebarCollapsed={sidebarCollapsed}
+          section={section}
+          activeProjectId={activeProject?.id || null}
+          navGroups={navGroups}
+          recentQuickLessons={recentQuickLessons}
+          darkMode={appearance.mode === 'dark'}
+          isDemoSession={isDemoSession}
+          authActionLabel={isDemoSession ? copy.auth.signIn : copy.auth.signOut}
+          onCloseMobileMenu={() => setMobileMenuOpen(false)}
+          onToggleSidebarCollapsed={toggleSidebarCollapsed}
+          onNavClick={handleNavClick}
+          onOpenRecentProject={(proj) => {
+            setMobileMenuOpen(false);
+            void openProject(proj, 'hub');
+          }}
+          onToggleLanguage={() => setLang((prev) => (prev === 'ar' ? 'en' : 'ar'))}
+          onToggleThemeMode={() =>
+            setAppearance((prev) => ({
+              ...prev,
+              mode: prev.mode === 'dark' ? 'light' : 'dark',
+            }))
+          }
+          onStartTour={() => {
+            setActiveProject(null);
+            setSection('dashboard');
+            if (window.location.hash !== '#/dashboard') {
+              window.location.hash = '#/dashboard';
+            }
+            setMobileMenuOpen(false);
+            window.setTimeout(() => setShowOnboardingTour(true), 80);
+          }}
+          onSignOutOrSignIn={async () => {
+            setShowOnboardingTour(false);
+            setActiveProject(null);
+            setDemoMode(false);
+            if (isDemoSession) {
+              navigateToHash('#/login');
+            } else {
+              if (user?.uid) {
+                void clearSitePresence(user.uid);
               }
-              aria-label={
-                sidebarCollapsed
-                  ? isRtl
-                    ? 'توسيع القائمة الجانبية'
-                    : 'Expand sidebar'
-                  : isRtl
-                  ? 'تصغير القائمة الجانبية'
-                  : 'Collapse sidebar'
-              }
-              className={`hidden lg:inline-flex items-center justify-center p-2 rounded-xl text-slate-300 hover:text-white hover:bg-white/10 transition-colors shrink-0 ${
-                sidebarCollapsed ? 'mx-auto' : ''
-              }`}
-            >
-              {sidebarCollapsed ? (
-                <PanelLeftOpen className="w-4 h-4 text-[var(--brand-accent)]" />
-              ) : (
-                <PanelLeftClose className="w-4 h-4" />
-              )}
-            </button>
-            <button
-              type="button"
-              onClick={() => setMobileMenuOpen(false)}
-              className="lg:hidden p-1.5 rounded-lg text-slate-300 hover:text-white hover:bg-white/10"
-              aria-label="Close menu"
-            >
-              <X className="w-5 h-5" />
-            </button>
-          </div>
-
-          <nav className={`flex-1 ${sidebarCollapsed ? 'lg:px-2' : 'px-3'} py-4 space-y-4 overflow-y-auto`}>
-            {navGroups.map((group, groupIndex) => (
-              <div
-                key={group.id}
-                className={groupIndex > 0 ? 'pt-3.5 border-t border-white/[0.08] space-y-1' : 'space-y-1'}
-              >
-                <p
-                  className={`px-3 pb-1 text-[10.5px] font-bold tracking-wide text-slate-400/90 ${
-                    sidebarCollapsed ? 'lg:hidden' : ''
-                  }`}
-                >
-                  {group.label}
-                </p>
-                {group.items.map((item) => {
-                  const isHomeGroup =
-                    item.id === 'dashboard' &&
-                    (section === 'dashboard' ||
-                      section === 'presentations' ||
-                      section === 'interactive' ||
-                      section === 'questions');
-                  const isExecutedGroup =
-                    item.id === 'executed-projects' &&
-                    (section === 'executed-projects' || section === 'library');
-                  const active = !activeProject && (section === item.id || isHomeGroup || isExecutedGroup);
-                  return (
-                    <button
-                      key={item.id}
-                      type="button"
-                      data-tour={`nav-${item.id}`}
-                      onClick={() => handleNavClick(item.id)}
-                      title={item.label}
-                      className={`w-full flex items-center ${
-                        sidebarCollapsed ? 'lg:justify-center lg:px-2' : 'gap-3 px-3.5'
-                      } py-2.5 rounded-xl text-[13.5px] transition-all duration-150 whitespace-nowrap ${
-                        active
-                          ? 'bg-white/12 text-white font-bold ring-1 ring-white/15 shadow-xs'
-                          : 'text-slate-300/90 font-medium hover:bg-white/[0.06] hover:text-white'
-                      }`}
-                    >
-                      <span className={`shrink-0 transition-colors ${active ? 'text-[var(--brand-accent)]' : 'text-slate-400'}`}>
-                        {item.icon}
-                      </span>
-                      <span className={`truncate flex-1 text-start ${sidebarCollapsed ? 'lg:hidden' : ''}`}>
-                        {item.label}
-                      </span>
-                      {typeof item.badge === 'number' && item.badge > 0 && !sidebarCollapsed && (
-                        <span
-                          className={`px-1.5 py-0.5 rounded-md text-[10.5px] font-mono-num font-bold tabular-nums shrink-0 ${
-                            active
-                              ? 'bg-[var(--brand-accent)] text-[#0B1F3A]'
-                              : 'bg-white/10 text-slate-200'
-                          }`}
-                        >
-                          {item.badge}
-                        </span>
-                      )}
-                    </button>
-                  );
-                })}
-              </div>
-            ))}
-
-            {/* Recent Lessons 1-Click Quick-Jump */}
-            {recentQuickLessons.length > 0 && (
-              <div
-                className={`pt-3 border-t border-white/10 space-y-1 ${
-                  sidebarCollapsed ? 'lg:hidden' : ''
-                }`}
-              >
-                <p className="px-3 pb-1 text-[10px] font-bold tracking-wide text-slate-400 flex items-center gap-1.5">
-                  <Clock className="w-3 h-3 text-[var(--brand-accent)]" />
-                  <span>{isRtl ? 'وصول سريع لآخر الدروس' : 'Recent Lessons'}</span>
-                </p>
-                {recentQuickLessons.map((proj) => {
-                  const isOpenNow = activeProject?.id === proj.id;
-                  const cleanTitle = stripAdaptedTitleSuffix(proj.title) || proj.title;
-                  return (
-                    <button
-                      key={proj.id}
-                      type="button"
-                      onClick={() => {
-                        setMobileMenuOpen(false);
-                        void openProject(proj, 'hub');
-                      }}
-                      title={cleanTitle}
-                      className={`w-full flex items-center gap-2.5 px-3 py-1.5 rounded-lg text-xs text-start transition-colors ${
-                        isOpenNow
-                          ? 'bg-white/12 text-white font-bold'
-                          : 'text-slate-300/90 hover:bg-white/5 hover:text-white'
-                      }`}
-                    >
-                      <BookOpen
-                        className={`w-3.5 h-3.5 shrink-0 ${
-                          isOpenNow ? 'text-[var(--brand-accent)]' : 'text-slate-400'
-                        }`}
-                      />
-                      <span className="truncate">{cleanTitle}</span>
-                    </button>
-                  );
-                })}
-              </div>
-            )}
-          </nav>
-
-          {/* Compact Sidebar Quick Actions Footer (Language, Theme, Tour, Sign Out) */}
-          <div className={`p-3 border-t border-white/10 bg-black/15 space-y-2 ${sidebarCollapsed ? 'lg:hidden' : ''}`}>
-            <div className="flex items-center gap-1.5">
-              <button
-                type="button"
-                onClick={() => setLang((prev) => (prev === 'ar' ? 'en' : 'ar'))}
-                className="flex-1 flex items-center justify-center gap-1.5 py-2 rounded-lg bg-white/5 hover:bg-white/10 text-xs font-semibold text-slate-200 whitespace-nowrap"
-              >
-                <Globe className="w-3.5 h-3.5 text-[var(--brand-accent)]" />
-                <span>{lang === 'ar' ? 'English' : 'العربية'}</span>
-              </button>
-              <button
-                type="button"
-                onClick={() =>
-                  setAppearance((prev) => ({
-                    ...prev,
-                    mode: prev.mode === 'dark' ? 'light' : 'dark',
-                  }))
-                }
-                className="flex items-center justify-center px-2.5 py-2 rounded-lg bg-white/5 hover:bg-white/10 text-xs font-semibold text-slate-200"
-                title={
-                  appearance.mode === 'dark'
-                    ? isRtl
-                      ? 'التبديل إلى النمط النهاري'
-                      : 'Switch to Light Mode'
-                    : isRtl
-                    ? 'التبديل إلى النمط الليلي'
-                    : 'Switch to Dark Mode'
-                }
-                aria-label={isRtl ? 'تبديل النمط الليلي' : 'Toggle Dark Mode'}
-              >
-                {appearance.mode === 'dark' ? (
-                  <Sun className="w-3.5 h-3.5 text-[var(--brand-accent)]" />
-                ) : (
-                  <Moon className="w-3.5 h-3.5 text-[var(--brand-accent)]" />
-                )}
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  setActiveProject(null);
-                  setSection('dashboard');
-                  if (window.location.hash !== '#/dashboard') {
-                    window.location.hash = '#/dashboard';
-                  }
-                  setMobileMenuOpen(false);
-                  window.setTimeout(() => setShowOnboardingTour(true), 80);
-                }}
-                className="flex items-center justify-center px-2.5 py-2 rounded-lg bg-white/5 hover:bg-white/10 text-xs font-semibold text-slate-200"
-                title={isRtl ? 'جولة تعريفية في المنصة' : 'Quick Workspace Tour'}
-                aria-label={isRtl ? 'جولة تعريفية في المنصة' : 'Quick Workspace Tour'}
-              >
-                <Compass className="w-3.5 h-3.5 text-[var(--brand-accent)]" />
-              </button>
-              <button
-                type="button"
-                onClick={async () => {
-                  setShowOnboardingTour(false);
-                  setActiveProject(null);
-                  setDemoMode(false);
-                  if (isDemoSession) {
-                    navigateToHash('#/login');
-                  } else {
-                    if (user?.uid) {
-                      void clearSitePresence(user.uid);
-                    }
-                    await signOut(auth);
-                    navigateToHash('#/login');
-                  }
-                }}
-                className="flex items-center justify-center gap-1.5 px-2.5 py-2 rounded-lg bg-white/5 hover:bg-red-500/20 text-xs font-semibold text-slate-200"
-                title={isDemoSession ? copy.auth.signIn : copy.auth.signOut}
-              >
-                <LogOut className="w-3.5 h-3.5" />
-              </button>
-            </div>
-            <div className="sm:hidden pt-1">
-              <PWAInstallButton lang={lang} />
-            </div>
-          </div>
-        </aside>
+              await signOut(auth);
+              navigateToHash('#/login');
+            }
+          }}
+        />
 
         {/* Main Workspace Canvas */}
         <div className="flex-1 flex flex-col min-w-0 w-full max-w-full">
@@ -3588,6 +3543,7 @@ function SmartTeacherPlatform({
             isDemoSession={isDemoSession}
             projects={projects}
             lang={lang}
+            appearance={appearance}
             gamification={teacherGamification}
             comfortableReading={Boolean(appearance.comfortableReading)}
             onToggleComfortableReading={() =>
@@ -3596,6 +3552,7 @@ function SmartTeacherPlatform({
                 comfortableReading: !prev.comfortableReading,
               }))
             }
+            onOpenAppearance={() => setAppearanceDrawerOpen(true)}
             onGoHome={() => handleNavClick('dashboard')}
             onOpenSettings={() => handleNavClick('settings')}
             onOpenAllowanceDetails={() => {
@@ -3609,12 +3566,12 @@ function SmartTeacherPlatform({
           />
 
           {/* Top Contextual Header — Clean, airy glass bar with single unmistakable primary CTA */}
-          <header className="sticky top-0 z-30 bg-white/90 dark:bg-[#0D1626]/90 backdrop-blur-md border-b border-slate-200/80 dark:border-slate-800/90 px-3 sm:px-6 py-2.5 sm:py-3 flex items-center justify-between gap-3 sm:gap-5 no-print transition-colors">
+          <header className="sticky top-0 z-30 bg-white/95 dark:bg-[#0D1626]/95 backdrop-blur-md border-b border-slate-200/80 dark:border-slate-800/90 px-2.5 sm:px-6 py-2 sm:py-3 flex items-center justify-between gap-1.5 sm:gap-5 no-print transition-colors">
             <div className="flex items-center gap-2 sm:gap-3 min-w-0 flex-1">
               <button
                 type="button"
                 onClick={() => setMobileMenuOpen(true)}
-                className="lg:hidden inline-flex items-center justify-center min-h-[40px] min-w-[40px] p-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-[#0B1F3A] dark:text-slate-100 shrink-0 active:scale-95 transition-transform"
+                className="lg:hidden inline-flex items-center justify-center min-h-[44px] min-w-[44px] p-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-[#0B1F3A] dark:text-slate-100 shrink-0 active:scale-95 transition-transform"
                 aria-label="Open menu"
               >
                 <Menu className="w-4 h-4" />
@@ -3640,13 +3597,13 @@ function SmartTeacherPlatform({
               />
             </div>
 
-            <div className="flex items-center gap-2 shrink-0">
+            <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
               <button
                 type="button"
                 onClick={() => setQuickSearchOpen(true)}
                 title={isRtl ? 'بحث سريع في الدروس والأسئلة (Ctrl+K)' : 'Quick Search (Ctrl+K)'}
                 aria-label={isRtl ? 'بحث سريع' : 'Quick Search'}
-                className="inline-flex items-center justify-center gap-2 min-h-[40px] min-w-[40px] sm:min-h-0 sm:min-w-0 px-3 py-1.5 rounded-xl border border-slate-200/90 dark:border-slate-700/80 bg-[#F4F6FA] dark:bg-slate-800/75 text-slate-600 dark:text-slate-300 hover:border-[#C6A253] hover:bg-white dark:hover:bg-slate-800 hover:text-[#0B1F3A] dark:hover:text-white transition-all whitespace-nowrap shrink-0"
+                className="inline-flex items-center justify-center gap-2 min-h-[44px] min-w-[44px] sm:min-h-0 sm:min-w-0 px-2.5 sm:px-3 py-1.5 rounded-xl border border-slate-200/90 dark:border-slate-700/80 bg-[#F4F6FA] dark:bg-slate-800/75 text-slate-600 dark:text-slate-300 hover:border-[#C6A253] hover:bg-white dark:hover:bg-slate-800 hover:text-[#0B1F3A] dark:hover:text-white active:scale-95 transition-all whitespace-nowrap shrink-0"
               >
                 <Search className="w-4 h-4 sm:w-3.5 sm:h-3.5 text-[#9E782B] dark:text-[#D8BA75]" />
                 <span className="hidden lg:inline text-xs font-semibold">
@@ -3668,153 +3625,81 @@ function SmartTeacherPlatform({
               </div>
               <GroupMessagesHeaderButton
                 uid={effectiveProfile.uid}
-                isDemoSession={isDemoSession}
+                isDemoSession={isDemoSession || !emailVerifiedFlag}
                 active={!activeProject && section === 'messages'}
                 lang={lang}
                 onOpen={() => handleNavClick('messages')}
               />
-              {!isDemoSession && user && isOnline && (
-                <button
-                  type="button"
-                  disabled={syncingCloud}
-                  onClick={async () => {
-                    setSyncingCloud(true);
-                    try {
-                      await flushSyncOutbox(user.uid);
-                      const [synced, freshFolders, freshSettings, freshProfile] = await Promise.all([
-                        syncTeacherProjectIndexPaged(
-                          user.uid,
-                          Math.max(PROJECTS_PAGE_SIZE, projects.length),
-                          projectsDirectionRef.current
-                        ),
-                        fetchTeacherFolders(user.uid, false, lang).catch(() => null),
-                        fetchPlatformSettings().catch(() => null),
-                        ensureTeacherProfile(user).catch(() => null),
-                      ]);
-                      projectsDirectionRef.current = synced.direction;
-                      projectsCursorRef.current = synced.lastDoc;
-                      extraPagesLoadedRef.current = synced.items.length > PROJECTS_PAGE_SIZE;
-                      setHasMoreProjects(synced.hasMore);
-                      setTotalCloudProjectsCount(synced.totalCount);
-                      setProjects((prev) => mergeIndexWithHydratedProjects(synced.items, prev));
-                      if (freshFolders) setLessonFolders(freshFolders);
-                      if (freshSettings) setPlatformSettings(freshSettings);
-                      if (freshProfile) setProfile(freshProfile);
-                      lastMobileAutoSyncAtRef.current = Date.now();
-                      setSyncSuccessFlash(true);
-                      window.setTimeout(() => setSyncSuccessFlash(false), 2200);
-                    } catch {
-                      // Failure is logged and surfaced to the teacher via errorService
-                    } finally {
-                      setSyncingCloud(false);
-                    }
-                  }}
-                  title={isRtl ? 'مزامنة سحابية شاملة عبر الأجهزة' : 'Full cross-device cloud sync'}
-                  aria-label={isRtl ? 'مزامنة سحابية' : 'Cloud sync'}
-                  className="hidden sm:flex items-center justify-center gap-1.5 px-2.5 min-h-[38px] sm:min-h-0 py-1.5 sm:py-2 rounded-xl border border-slate-200/90 dark:border-slate-700/80 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 text-xs font-semibold hover:border-[#C6A253] hover:bg-slate-50 dark:hover:bg-slate-700 disabled:opacity-50 whitespace-nowrap transition-colors"
-                >
-                  {syncSuccessFlash ? (
-                    <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
-                  ) : (
-                    <RefreshCw className={`w-3.5 h-3.5 text-[var(--brand-accent-strong)] dark:text-[var(--brand-accent)] ${syncingCloud ? 'animate-spin' : ''}`} />
-                  )}
-                  <span className="hidden xl:inline">
-                    {syncSuccessFlash ? (isRtl ? 'تمت المزامنة' : 'Synced') : isRtl ? 'مزامنة' : 'Sync'}
-                  </span>
-                </button>
-              )}
+              <NavbarAutoSaveBadge
+                uid={effectiveProfile.uid}
+                lang={lang}
+                isOnline={isOnline}
+                isDemoSession={isDemoSession}
+                syncingCloud={syncingCloud}
+                syncSuccessFlash={syncSuccessFlash}
+                onManualSync={
+                  !isDemoSession && user && isOnline
+                    ? async () => {
+                        setSyncingCloud(true);
+                        reportCloudAutoSaveState({ phase: 'saving' });
+                        try {
+                          await flushSyncOutbox(user.uid);
+                          const [synced, freshFolders, freshSettings, freshProfile] = await Promise.all([
+                            syncTeacherProjectIndexPaged(
+                              user.uid,
+                              Math.max(PROJECTS_PAGE_SIZE, projects.length),
+                              projectsDirectionRef.current
+                            ),
+                            fetchTeacherFolders(user.uid, false, lang).catch(() => null),
+                            fetchPlatformSettings().catch(() => null),
+                            ensureTeacherProfile(user).catch(() => null),
+                          ]);
+                          projectsDirectionRef.current = synced.direction;
+                          projectsCursorRef.current = synced.lastDoc;
+                          extraPagesLoadedRef.current = synced.items.length > PROJECTS_PAGE_SIZE;
+                          setHasMoreProjects(synced.hasMore);
+                          setTotalCloudProjectsCount(synced.totalCount);
+                          setProjects((prev) => mergeIndexWithHydratedProjects(synced.items, prev));
+                          if (freshFolders) setLessonFolders(freshFolders);
+                          if (freshSettings) setPlatformSettings(freshSettings);
+                          if (freshProfile) setProfile(freshProfile);
+                          lastMobileAutoSyncAtRef.current = Date.now();
+                          reportCloudAutoSaveState({ phase: 'synced', lastSyncedAt: Date.now() });
+                          setSyncSuccessFlash(true);
+                          window.setTimeout(() => setSyncSuccessFlash(false), 2200);
+                        } catch {
+                          reportCloudAutoSaveState({ phase: 'error' });
+                        } finally {
+                          setSyncingCloud(false);
+                        }
+                      }
+                    : undefined
+                }
+              />
               <button
                 type="button"
                 data-tour="header-new"
                 onClick={() => handleNavClick('new')}
                 aria-label={copy.nav.newProject}
-                className="flex items-center justify-center gap-1.5 min-h-[40px] min-w-[40px] sm:min-h-0 sm:min-w-0 px-3 sm:px-4 py-2 rounded-xl bg-[var(--brand-primary)] text-white text-xs font-bold hover:bg-[var(--brand-primary-hover)] shadow-xs hover:shadow-sm active:scale-[0.98] transition-all whitespace-nowrap"
+                className="hidden sm:flex items-center justify-center gap-1.5 px-4 py-2 rounded-xl bg-[var(--brand-primary)] text-white text-xs font-bold hover:bg-[var(--brand-primary-hover)] shadow-xs hover:shadow-sm active:scale-[0.98] transition-all whitespace-nowrap"
               >
-                <Plus className="w-4 h-4 sm:w-3.5 sm:h-3.5 text-[var(--brand-accent)]" />
-                <span className="hidden sm:inline">{copy.nav.newProject}</span>
+                <Plus className="w-3.5 h-3.5 text-[var(--brand-accent)]" />
+                <span>{copy.nav.newProject}</span>
               </button>
             </div>
           </header>
 
-          {/* Mobile Fixed Bottom Navigation Bar — Thumb-Zone Access with Safe-Area Support */}
-          <nav
-            aria-label={isRtl ? 'التنقل السريع للجوال' : 'Mobile quick navigation'}
-            className="lg:hidden fixed bottom-0 inset-x-0 z-40 bg-white/95 dark:bg-slate-900/95 backdrop-blur-md border-t border-slate-200/90 dark:border-slate-800 px-2 pt-1.5 pb-safe no-print shadow-[0_-6px_24px_rgba(11,31,58,0.08)] dark:shadow-[0_-6px_24px_rgba(0,0,0,0.45)]"
-          >
-            <div className="grid grid-cols-5 items-center gap-1 max-w-lg mx-auto">
-              <button
-                type="button"
-                onClick={() => handleNavClick('dashboard')}
-                className={`flex flex-col items-center justify-center gap-0.5 min-h-[46px] py-1 rounded-xl text-[10px] font-bold transition-colors active:scale-95 ${
-                  !activeProject &&
-                  (section === 'dashboard' ||
-                    section === 'presentations' ||
-                    section === 'interactive' ||
-                    section === 'questions')
-                    ? 'text-[var(--brand-primary)] dark:text-[var(--brand-accent)] bg-[#0B1F3A]/6 dark:bg-white/8'
-                    : 'text-slate-500 dark:text-slate-400'
-                }`}
-              >
-                <LayoutDashboard className="w-[18px] h-[18px]" />
-                <span className="truncate max-w-full">{isRtl ? 'الرئيسية' : 'Home'}</span>
-              </button>
+          <AppMobileBottomNav
+            isRtl={isRtl}
+            hasActiveProject={Boolean(activeProject)}
+            section={section}
+            mobileMenuOpen={mobileMenuOpen}
+            onNavClick={handleNavClick}
+            onOpenMobileMenu={() => setMobileMenuOpen(true)}
+          />
 
-              <button
-                type="button"
-                onClick={() => handleNavClick('student-tools')}
-                className={`flex flex-col items-center justify-center gap-0.5 min-h-[46px] py-1 rounded-xl text-[10px] font-bold transition-colors active:scale-95 ${
-                  !activeProject && section === 'student-tools'
-                    ? 'text-[var(--brand-primary)] dark:text-[var(--brand-accent)] bg-[#0B1F3A]/6 dark:bg-white/8'
-                    : 'text-slate-500 dark:text-slate-400'
-                }`}
-              >
-                <QrCode className="w-[18px] h-[18px]" />
-                <span className="truncate max-w-full">{isRtl ? 'أدوات QR' : 'QR Tools'}</span>
-              </button>
-
-              <button
-                type="button"
-                onClick={() => handleNavClick('new')}
-                className={`flex flex-col items-center justify-center gap-0.5 min-h-[46px] py-1 px-2 rounded-xl text-[10px] font-extrabold transition-all active:scale-95 shadow-sm ${
-                  !activeProject && section === 'new'
-                    ? 'bg-[var(--brand-accent-strong)] text-white'
-                    : 'bg-[var(--brand-primary)] text-white'
-                }`}
-              >
-                <Upload className="w-[18px] h-[18px] text-[var(--brand-accent)]" />
-                <span className="truncate max-w-full">{isRtl ? 'رفع درس' : 'Upload'}</span>
-              </button>
-
-              <button
-                type="button"
-                onClick={() => handleNavClick('downloads')}
-                className={`flex flex-col items-center justify-center gap-0.5 min-h-[46px] py-1 rounded-xl text-[10px] font-bold transition-colors active:scale-95 ${
-                  !activeProject && section === 'downloads'
-                    ? 'text-[var(--brand-primary)] dark:text-[var(--brand-accent)] bg-[#0B1F3A]/6 dark:bg-white/8'
-                    : 'text-slate-500 dark:text-slate-400'
-                }`}
-              >
-                <FolderDown className="w-[18px] h-[18px]" />
-                <span className="truncate max-w-full">{isRtl ? 'التنزيلات' : 'Exports'}</span>
-              </button>
-
-              <button
-                type="button"
-                onClick={() => setMobileMenuOpen(true)}
-                className={`flex flex-col items-center justify-center gap-0.5 min-h-[46px] py-1 rounded-xl text-[10px] font-bold transition-colors active:scale-95 ${
-                  mobileMenuOpen
-                    ? 'text-[var(--brand-primary)] dark:text-[var(--brand-accent)] bg-[#0B1F3A]/6 dark:bg-white/8'
-                    : 'text-slate-500 dark:text-slate-400'
-                }`}
-              >
-                <Menu className="w-[18px] h-[18px]" />
-                <span className="truncate max-w-full">{isRtl ? 'الخدمات' : 'Services'}</span>
-              </button>
-            </div>
-          </nav>
-
-          {/* Content Viewport — extra bottom clearance on mobile so content clears the fixed bottom bar */}
-          <main className="flex-1 px-3 pt-3 pb-24 sm:px-6 sm:pt-6 sm:pb-24 lg:p-8 max-w-7xl w-full min-w-0 mx-auto">
+          {/* Content Viewport — extra bottom clearance on mobile so content clears the fixed bottom bar + iOS home bar */}
+          <main className="flex-1 px-3 pt-3 pb-[calc(5.75rem+env(safe-area-inset-bottom))] sm:px-6 sm:pt-6 lg:p-8 max-w-7xl w-full min-w-0 mx-auto">
             {!isDemoSession && user && !emailVerifiedFlag && (
               <div className="mb-5 px-4 py-3 rounded-xl bg-amber-50 dark:bg-amber-950/35 border border-amber-300 dark:border-amber-800 text-xs text-amber-950 dark:text-amber-100 flex flex-wrap items-center justify-between gap-3">
                 <div className="space-y-0.5 min-w-0">
@@ -4278,10 +4163,10 @@ function SmartTeacherPlatform({
                 )}
                 {/* Simplified Home Page Direct PDF Upload Hero */}
                 {section === 'dashboard' && (
-                  <section className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-stretch">
+                  <section className="grid grid-cols-1 lg:grid-cols-12 gap-4 sm:gap-5 items-stretch">
                     {/* Direct PDF Dropzone right on Home Page */}
-                    <div className="hero-upload-card-enter lg:col-span-8 app-surface-card rounded-2xl p-5 sm:p-7 flex flex-col justify-between gap-5 transition-colors min-w-0">
-                      <div className="space-y-2.5">
+                    <div className="hero-upload-card-enter lg:col-span-8 app-surface-card rounded-2xl p-4 sm:p-7 flex flex-col justify-between gap-4 sm:gap-5 transition-colors min-w-0">
+                      <div className="space-y-2 sm:space-y-2.5">
                         <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1">
                           <p className="text-xs font-bold text-[var(--brand-accent-strong)] dark:text-[var(--brand-accent)]">
                             {isRtl ? `أهلًا بك، ${effectiveProfile.displayName}` : `Welcome back, ${effectiveProfile.displayName}`}
@@ -4309,7 +4194,7 @@ function SmartTeacherPlatform({
                         </div>
 
                         {showLatestUpdates && (
-                          <div className="rounded-xl border border-slate-200/80 dark:border-slate-800 bg-[#F4F6FA] dark:bg-slate-950/60 px-4 py-3 space-y-1.5">
+                          <div className="rounded-xl border border-slate-200/80 dark:border-slate-800 bg-[#F4F6FA] dark:bg-slate-950/60 px-3.5 sm:px-4 py-3 space-y-1.5">
                             <p className="text-xs font-bold text-[#0B1F3A] dark:text-white">
                               {isRtl ? 'أبرز التحديثات الأخيرة في المنصة' : 'Latest Platform Updates'}
                             </p>
@@ -4326,7 +4211,7 @@ function SmartTeacherPlatform({
                           </div>
                         )}
 
-                        <h1 className="text-xl sm:text-[1.6rem] font-extrabold text-[#0B1F3A] dark:text-white leading-snug">
+                        <h1 className="text-lg sm:text-[1.6rem] font-extrabold text-[#0B1F3A] dark:text-white leading-snug">
                           {isRtl
                             ? 'ابدأ تحضير درسك القادم بسهولة ووضوح'
                             : 'Start Preparing Your Next Lesson Effortlessly'}
@@ -4377,6 +4262,7 @@ function SmartTeacherPlatform({
 
                       <div
                         data-tour="quick-prep"
+                        data-drag-over={homeDragOver ? 'true' : undefined}
                         role="button"
                         tabIndex={0}
                         onClick={() => homeFileInputRef.current?.click()}
@@ -4396,22 +4282,22 @@ function SmartTeacherPlatform({
                           setHomeDragOver(false);
                           void handleHomeFileSelect(e.dataTransfer.files);
                         }}
-                        className={`hero-upload-dropzone group rounded-2xl border-2 border-dashed p-5 sm:p-6 text-center cursor-pointer transition-all duration-200 flex flex-col items-center justify-center gap-3 ${
+                        className={`hero-upload-dropzone group rounded-2xl border-2 border-dashed p-4 sm:p-6 text-center cursor-pointer transition-all duration-200 flex flex-col items-center justify-center gap-2.5 sm:gap-3 ${
                           homeDragOver
                             ? 'border-[var(--brand-accent-strong)] bg-[var(--brand-accent-soft)] scale-[1.005]'
                             : 'border-slate-300/90 dark:border-slate-700 bg-[#F8FAFD] dark:bg-slate-950/50 hover:border-[#C6A253] hover:bg-[#FCFBF7] dark:hover:bg-slate-900/90'
                         }`}
                       >
-                        <div className="hero-upload-icon-pulse w-12 h-12 rounded-2xl bg-[var(--brand-primary)] text-[var(--brand-accent)] flex items-center justify-center shadow-sm transition-transform duration-200 group-hover:-translate-y-0.5">
-                          <Upload className="w-5 h-5" />
+                        <div className="hero-upload-icon-pulse w-11 h-11 sm:w-12 sm:h-12 rounded-2xl bg-[var(--brand-primary)] text-[var(--brand-accent)] flex items-center justify-center shadow-sm">
+                          <Upload className="w-5 h-5 transition-transform duration-300 group-hover:-translate-y-0.5 motion-reduce:transition-none" />
                         </div>
                         <div className="space-y-1">
-                          <p className="text-sm font-extrabold text-[#0B1F3A] dark:text-slate-100">
+                          <p className="text-[13.5px] sm:text-sm font-extrabold text-[#0B1F3A] dark:text-slate-100">
                             {isRtl
                               ? 'انقر لاختيار ملف الدرس (PDF أو Word) أو اسحب الصفحات هنا'
                               : 'Tap to pick a lesson file (PDF/Word) or drag pages here'}
                           </p>
-                          <p className="text-[11.5px] text-slate-500 dark:text-slate-400">
+                          <p className="text-[11px] sm:text-[11.5px] text-slate-500 dark:text-slate-400">
                             {isRtl
                               ? 'PDF · Word (.docx) · صور صفحات الكتاب (JPG / PNG / HEIC) · حتى 20MB'
                               : 'Supports PDF, Word (.docx), and textbook photos (JPG / PNG / HEIC) up to 20MB'}
@@ -4420,26 +4306,39 @@ function SmartTeacherPlatform({
                       </div>
 
                       {/* Flexible 1-tap upload shortcuts (Photo Gallery + Direct Camera) */}
-                      <div className="grid grid-cols-1 xs:grid-cols-2 sm:grid-cols-2 gap-2.5">
+                      <div className="grid grid-cols-2 gap-2.5">
                         <button
                           type="button"
                           onClick={() => homeCameraInputRef.current?.click()}
-                          className="flex items-center justify-center gap-2 px-3.5 py-2.5 min-h-[42px] rounded-xl bg-[#FAF5E8]/70 dark:bg-slate-800/80 border border-[#C6A253]/45 text-[#0B1F3A] dark:text-slate-100 text-xs font-bold hover:border-[#C6A253] hover:bg-[#FAF5E8] dark:hover:bg-slate-800 transition-colors"
+                          className="flex items-center justify-center gap-2 px-3 sm:px-3.5 py-3 sm:py-2.5 min-h-[48px] sm:min-h-[44px] rounded-xl bg-[#FAF5E8]/80 dark:bg-slate-800/80 border border-[#C6A253]/55 text-[#0B1F3A] dark:text-slate-100 text-xs font-extrabold hover:border-[#C6A253] hover:bg-[#FAF5E8] dark:hover:bg-slate-800 active:scale-[0.98] transition-all touch-manipulation cursor-pointer"
                         >
                           <Camera className="w-4 h-4 text-[#9E782B] dark:text-[#D8BA75] shrink-0" />
-                          <span>{isRtl ? 'تصوير صفحة الكتاب' : 'Take Book Photo'}</span>
+                          <span className="truncate">{isRtl ? 'تصوير الكتاب' : 'Take Photo'}</span>
                         </button>
                         <button
                           type="button"
                           onClick={() => homeGalleryInputRef.current?.click()}
-                          className="flex items-center justify-center gap-2 px-3.5 py-2.5 min-h-[42px] rounded-xl bg-[#F4F6FA] dark:bg-slate-800/80 border border-slate-200/90 dark:border-slate-700 text-[#0B1F3A] dark:text-slate-100 text-xs font-bold hover:border-[#C6A253] hover:bg-white dark:hover:bg-slate-800 transition-colors"
+                          className="flex items-center justify-center gap-2 px-3 sm:px-3.5 py-3 sm:py-2.5 min-h-[48px] sm:min-h-[44px] rounded-xl bg-[#F4F6FA] dark:bg-slate-800/80 border border-slate-200/90 dark:border-slate-700 text-[#0B1F3A] dark:text-slate-100 text-xs font-extrabold hover:border-[#C6A253] hover:bg-white dark:hover:bg-slate-800 active:scale-[0.98] transition-all touch-manipulation cursor-pointer"
                         >
                           <ImageIcon className="w-4 h-4 text-[var(--brand-primary)] dark:text-[var(--brand-accent)] shrink-0" />
-                          <span>{isRtl ? 'اختيار من الصور' : 'Pick from Gallery'}</span>
+                          <span className="truncate">{isRtl ? 'معرض الصور (10)' : 'Gallery (up to 10)'}</span>
                         </button>
                       </div>
 
-                      <div className="flex flex-wrap items-center justify-between gap-3 pt-1 border-t border-slate-100 dark:border-slate-800/80 text-xs">
+                      {/* Quick-Notes Notepad Widget for Immediate Lesson Thoughts */}
+                      <HeroQuickNotesWidget
+                        lang={lang}
+                        value={heroQuickNotes}
+                        onChange={handleHeroQuickNotesChange}
+                        onStartLessonFromNotes={(notesText) => {
+                          setPendingUploadFiles([]);
+                          setPendingInitialNotes(notesText);
+                          setWizardInitialMode('detailed');
+                          navigateToHash(sectionToHash('new'));
+                        }}
+                      />
+
+                      <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2.5 pt-2 border-t border-slate-100 dark:border-slate-800/80 text-xs">
                         <span className="text-slate-500 dark:text-slate-400">
                           {isRtl ? 'تفضّل لصق النص يدويًا أو تخصيص كل الإعدادات؟' : 'Prefer pasting text or custom settings?'}
                         </span>
@@ -4447,10 +4346,13 @@ function SmartTeacherPlatform({
                           type="button"
                           onClick={() => {
                             setPendingUploadFiles([]);
+                            if (heroQuickNotes.trim()) {
+                              setPendingInitialNotes(heroQuickNotes.trim());
+                            }
                             setWizardInitialMode('detailed');
                             navigateToHash(sectionToHash('new'));
                           }}
-                          className="font-bold text-[#0B1F3A] dark:text-[var(--brand-accent)] hover:underline whitespace-nowrap"
+                          className="w-full sm:w-auto inline-flex items-center justify-center min-h-[44px] sm:min-h-0 px-4 sm:px-0 py-2.5 sm:py-0 rounded-xl sm:rounded-none border border-slate-200 dark:border-slate-700 sm:border-0 bg-slate-50 dark:bg-slate-800/70 sm:bg-transparent font-extrabold text-[#0B1F3A] dark:text-[var(--brand-accent)] sm:hover:underline active:scale-[0.98] transition-all whitespace-nowrap touch-manipulation cursor-pointer"
                         >
                           {isRtl ? 'فتح الإعداد المفصّل ←' : 'Open Detailed Setup →'}
                         </button>
@@ -4458,35 +4360,35 @@ function SmartTeacherPlatform({
                     </div>
 
                     {/* Calm Summary & Quick Resume Card */}
-                    <div className="lg:col-span-4 bg-gradient-to-br from-[var(--brand-primary)] via-[#10294B] to-[#08172D] text-white rounded-2xl p-6 flex flex-col justify-between gap-5 relative overflow-hidden shadow-md">
+                    <div className="lg:col-span-4 bg-gradient-to-br from-[var(--brand-primary)] via-[#10294B] to-[#08172D] text-white rounded-2xl p-4 sm:p-6 flex flex-col justify-between gap-4 sm:gap-5 relative overflow-hidden shadow-md">
                       <img
                         src={heroShiaTeacherImg}
                         alt={copy.brandFull}
                         referrerPolicy="no-referrer"
                         className="absolute inset-0 w-full h-full object-cover object-top opacity-12 pointer-events-none"
                       />
-                      <div className="relative z-10 space-y-3">
+                      <div className="relative z-10 space-y-2.5 sm:space-y-3">
                         <p className="text-[11px] font-bold text-[var(--brand-accent)] tracking-wide">
                           {isRtl ? 'ملخص مكتبتك التعليمية' : 'Your Teaching Library'}
                         </p>
-                        <div className="grid grid-cols-3 gap-2.5 text-center">
-                          <div className="bg-white/[0.07] backdrop-blur-[2px] rounded-xl p-3 border border-white/10">
-                            <p className="text-2xl font-extrabold font-mono-num tabular-nums text-white">{effectiveProjectsCount}</p>
+                        <div className="grid grid-cols-3 gap-2 sm:gap-2.5 text-center">
+                          <div className="bg-white/[0.07] backdrop-blur-[2px] rounded-xl p-2.5 sm:p-3 border border-white/10">
+                            <p className="text-xl sm:text-2xl font-extrabold font-mono-num tabular-nums text-white">{effectiveProjectsCount}</p>
                             <p className="text-[11px] text-slate-300 mt-0.5">{isRtl ? 'الدروس' : 'Lessons'}</p>
                           </div>
-                          <div className="bg-white/[0.07] backdrop-blur-[2px] rounded-xl p-3 border border-white/10">
-                            <p className="text-2xl font-extrabold font-mono-num tabular-nums text-white">{totalSlidesCount}</p>
+                          <div className="bg-white/[0.07] backdrop-blur-[2px] rounded-xl p-2.5 sm:p-3 border border-white/10">
+                            <p className="text-xl sm:text-2xl font-extrabold font-mono-num tabular-nums text-white">{totalSlidesCount}</p>
                             <p className="text-[11px] text-slate-300 mt-0.5">{isRtl ? 'الشرائح' : 'Slides'}</p>
                           </div>
-                          <div className="bg-white/[0.07] backdrop-blur-[2px] rounded-xl p-3 border border-white/10">
-                            <p className="text-2xl font-extrabold font-mono-num tabular-nums text-[var(--brand-accent)]">{allQuestionsCount}</p>
+                          <div className="bg-white/[0.07] backdrop-blur-[2px] rounded-xl p-2.5 sm:p-3 border border-white/10">
+                            <p className="text-xl sm:text-2xl font-extrabold font-mono-num tabular-nums text-[var(--brand-accent)]">{allQuestionsCount}</p>
                             <p className="text-[11px] text-slate-300 mt-0.5">{isRtl ? 'الأسئلة' : 'Questions'}</p>
                           </div>
                         </div>
                       </div>
 
                       {projects[0] ? (
-                        <div className="relative z-10 space-y-3 pt-4 border-t border-white/12">
+                        <div className="relative z-10 space-y-3 pt-3.5 sm:pt-4 border-t border-white/12">
                           <div>
                             <p className="text-[11px] font-semibold text-[var(--brand-accent)]">
                               {isRtl ? 'متابعة آخر درس مفتوح' : 'Continue Latest Lesson'}
@@ -4499,9 +4401,9 @@ function SmartTeacherPlatform({
                           <button
                             type="button"
                             onClick={() => openProject(projects[0], 'hub')}
-                            className="w-full inline-flex items-center justify-center gap-2 px-4 py-2.5 min-h-[42px] rounded-xl bg-[var(--brand-accent)] text-[#0B1F3A] text-xs font-extrabold hover:bg-[#E4C987] active:scale-[0.98] transition-all whitespace-nowrap shadow-xs"
+                            className="w-full inline-flex items-center justify-center gap-2 px-4 py-3 sm:py-2.5 min-h-[48px] sm:min-h-[44px] rounded-xl bg-[var(--brand-accent)] text-[#0B1F3A] text-xs sm:text-[13px] font-extrabold hover:bg-[#E4C987] active:scale-[0.98] transition-all whitespace-nowrap shadow-xs touch-manipulation cursor-pointer"
                           >
-                            <LayoutGrid className="w-4 h-4" />
+                            <LayoutGrid className="w-4 h-4 shrink-0" />
                             <span>{isRtl ? 'فتح بوابة آخر درس' : 'Open Latest Lesson Hub'}</span>
                           </button>
                         </div>
@@ -4516,8 +4418,139 @@ function SmartTeacherPlatform({
                   </section>
                 )}
 
+                {/* Fast Teacher Launch Strip: Voice-to-Lesson Prep, Approved Curriculum & Direct Activity Report PDF */}
+                {section === 'dashboard' && (
+                  <section className="grid grid-cols-1 md:grid-cols-3 gap-3 sm:gap-3.5">
+                    <button
+                      type="button"
+                      onClick={() => setVoicePrepOpen(true)}
+                      className="min-h-[76px] rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 px-4 sm:px-5 py-4 flex items-center justify-between gap-3 text-start hover:border-[var(--brand-accent-strong)] active:scale-[0.99] transition-all touch-manipulation cursor-pointer"
+                    >
+                      <div className="flex items-center gap-3 min-w-0">
+                        <span className="w-11 h-11 rounded-xl bg-[#0B1F3A] text-[#C6A253] flex items-center justify-center shrink-0">
+                          <Mic className="w-5 h-5" />
+                        </span>
+                        <div className="min-w-0">
+                          <h2 className="text-sm font-extrabold text-[#0B1F3A] dark:text-white leading-snug">
+                            {isRtl ? 'التحضير الصوتي السريع' : 'Voice-to-Lesson Quick Prep'}
+                          </h2>
+                          <p className="text-xs text-slate-500 dark:text-slate-400 line-clamp-2 sm:truncate mt-0.5 leading-relaxed">
+                            {isRtl
+                              ? 'أملِ فكرة درسك بصوتك وحوّلها فوراً لمسودة نشطة'
+                              : 'Dictate your lesson ideas into a structured draft'}
+                          </p>
+                        </div>
+                      </div>
+                      <span className="px-2.5 py-1.5 rounded-lg bg-[#FAF5E8] dark:bg-slate-800 text-xs font-extrabold text-[var(--brand-accent-strong)] dark:text-[var(--brand-accent)] shrink-0 whitespace-nowrap">
+                        {isRtl ? 'ابدأ الإملاء' : 'Start'}
+                      </span>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => setApprovedCurriculumOpen(true)}
+                      className="min-h-[76px] rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 px-4 sm:px-5 py-4 flex items-center justify-between gap-3 text-start hover:border-[var(--brand-accent-strong)] active:scale-[0.99] transition-all touch-manipulation cursor-pointer"
+                    >
+                      <div className="flex items-center gap-3 min-w-0">
+                        <span className="w-11 h-11 rounded-xl bg-emerald-700 text-white flex items-center justify-center shrink-0">
+                          <BookOpenCheck className="w-5 h-5" />
+                        </span>
+                        <div className="min-w-0">
+                          <h2 className="text-sm font-extrabold text-[#0B1F3A] dark:text-white leading-snug">
+                            {isRtl ? 'مكتبة المناهج المعتمدة إشرافياً' : 'Approved Curriculum Library'}
+                          </h2>
+                          <p className="text-xs text-slate-500 dark:text-slate-400 line-clamp-2 sm:truncate mt-0.5 leading-relaxed">
+                            {isRtl
+                              ? 'تصفّح الدروس النموذجية واستنسخها بنقرة واحدة'
+                              : 'Browse supervisor-approved lessons & clone in 1 click'}
+                          </p>
+                        </div>
+                      </div>
+                      <span className="px-2.5 py-1.5 rounded-lg bg-emerald-50 dark:bg-emerald-950/50 text-xs font-extrabold text-emerald-700 dark:text-emerald-400 shrink-0 whitespace-nowrap">
+                        {isRtl ? 'استعراض' : 'Explore'}
+                      </span>
+                    </button>
+
+                    <div className="min-h-[76px] rounded-2xl border border-[#C6A253]/55 dark:border-[#C6A253]/40 bg-gradient-to-br from-[#FFFDF7] to-white dark:from-slate-900 dark:to-slate-900 px-4 sm:px-5 py-4 sm:py-3.5 flex flex-col justify-between gap-3 sm:gap-2.5">
+                      <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+                        <div className="flex items-center gap-3 min-w-0">
+                          <span className="w-11 h-11 sm:w-10 sm:h-10 rounded-xl bg-[#9E782B] text-white flex items-center justify-center shrink-0 shadow-xs">
+                            {exportingActivityPdf ? (
+                              <Loader2 className="w-5 h-5 animate-spin" />
+                            ) : (
+                              <FileDown className="w-5 h-5" />
+                            )}
+                          </span>
+                          <div className="min-w-0">
+                            <h2 className="text-sm font-extrabold text-[#0B1F3A] dark:text-white leading-snug">
+                              {isRtl ? 'تقرير الأنشطة (PDF)' : 'Activity Report (PDF)'}
+                            </h2>
+                            <p className="text-xs sm:text-[11.5px] text-slate-500 dark:text-slate-400 line-clamp-2 sm:truncate mt-0.5 leading-relaxed">
+                              {isRtl
+                                ? 'تصدير مباشر للأنشطة التفاعلية وسجل العمل'
+                                : 'Direct PDF export of activities & edit log'}
+                            </p>
+                          </div>
+                        </div>
+                        <button
+                          type="button"
+                          disabled={(projects.length === 0 && collaboratedProjects.length === 0) || exportingActivityPdf}
+                          onClick={() => void handleExportActivityReportPdf()}
+                          className="w-full sm:w-auto inline-flex items-center justify-center gap-2 sm:gap-1.5 px-4 sm:px-3 py-2.5 sm:py-2 min-h-[44px] sm:min-h-[38px] rounded-xl bg-[#0B1F3A] text-white text-xs font-extrabold hover:bg-[#132E52] active:scale-[0.98] transition-all whitespace-nowrap shrink-0 touch-manipulation cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed"
+                        >
+                          {exportingActivityPdf ? (
+                            <Loader2 className="w-4 h-4 sm:w-3.5 sm:h-3.5 animate-spin text-[#E5C67E]" />
+                          ) : (
+                            <FileDown className="w-4 h-4 sm:w-3.5 sm:h-3.5 text-[#E5C67E]" />
+                          )}
+                          <span>
+                            {exportingActivityPdf
+                              ? isRtl
+                                ? 'جارٍ التصدير...'
+                                : 'Exporting...'
+                              : isRtl
+                              ? 'تصدير PDF'
+                              : 'Export PDF'}
+                          </span>
+                        </button>
+                      </div>
+
+                      <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 pt-2 border-t border-slate-100 dark:border-slate-800/80">
+                        <span className="text-[11px] font-semibold text-slate-500 dark:text-slate-400">
+                          {isRtl ? 'النطاق الزمني:' : 'Timeframe:'}
+                        </span>
+                        <div className="grid grid-cols-3 sm:inline-flex items-center gap-1.5 sm:gap-1 w-full sm:w-auto">
+                          {(
+                            [
+                              { id: 'all', ar: 'الكل', en: 'All' },
+                              { id: '30d', ar: '30 يومًا', en: '30d' },
+                              { id: '7d', ar: '7 أيام', en: '7d' },
+                            ] as const
+                          ).map((opt) => {
+                            const active = activityReportPeriod === opt.id;
+                            return (
+                              <button
+                                key={opt.id}
+                                type="button"
+                                onClick={() => setActivityReportPeriod(opt.id)}
+                                className={`min-h-[38px] sm:min-h-0 px-2.5 sm:px-2 py-1.5 sm:py-0.5 rounded-lg sm:rounded-md text-xs sm:text-[11px] font-bold active:scale-[0.97] transition-all touch-manipulation cursor-pointer ${
+                                  active
+                                    ? 'bg-[#FAF5E8] dark:bg-[#C6A253]/20 text-[#0B1F3A] dark:text-[#E5C67E] border border-[#C6A253]/70'
+                                    : 'bg-slate-50 dark:bg-slate-800/50 sm:bg-transparent text-slate-600 dark:text-slate-400 hover:text-[#0B1F3A] dark:hover:text-slate-200 border border-slate-200/70 dark:border-slate-700/60 sm:border-transparent'
+                                }`}
+                              >
+                                {isRtl ? opt.ar : opt.en}
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    </div>
+                  </section>
+                )}
+
                 {/* Admin Platform Updates & Private Messages Inbox for Participating Teachers */}
-                {section === 'dashboard' && !isDemoSession && user && (
+                {section === 'dashboard' && !isDemoSession && user && emailVerifiedFlag && (
                   <Suspense fallback={null}>
                     <TeacherMessagesInboxBanner
                       uid={user.uid}
@@ -4526,20 +4559,6 @@ function SmartTeacherPlatform({
                       onOpenMessagesCenter={() => handleNavClick('messages')}
                     />
                   </Suspense>
-                )}
-
-                {/* Visual Daily AI Usage Meter & Remaining Lessons by Plan Tier */}
-                {section === 'dashboard' && (
-                  <DailyAiUsageWidget
-                    uid={effectiveProfile.uid}
-                    planTier={effectiveProfile.planTier}
-                    totalHistoricalGenerations={effectiveProfile.aiGenerationsCount || 0}
-                    projects={projects}
-                    lang={lang}
-                    isDemoMode={isDemoSession}
-                    onStartNewLesson={() => handleNavClick('new')}
-                    onOpenSettings={() => handleNavClick('settings')}
-                  />
                 )}
 
                 {/* Home Page: Upgraded Module Cards with Micro-Animations & Quick Content Previews */}
@@ -4568,96 +4587,143 @@ function SmartTeacherPlatform({
                   />
                 )}
 
-                {/* Latest 3 Lessons Produced by Teachers Across the Platform */}
+                {/* Progressive Disclosure Toggle for Secondary Studios, Calendar, Community Feed & Analytics */}
                 {section === 'dashboard' && (
-                  <Suspense fallback={null}>
-                    <RecentTeacherLessonsFeed
-                      lang={lang}
-                      currentUid={user?.uid || null}
-                      isAdmin={isAdmin}
-                      isDemoSession={isDemoSession}
-                      fallbackProjects={projects}
-                      onOpenOwnProject={(projId, previewProj) => {
-                        const match =
-                          projects.find((p) => p.id === projId) ||
-                          collaboratedProjects.find((p) => p.id === projId);
-                        if (match) {
-                          openProject(match, 'hub', previewProj);
-                          return;
-                        }
+                  <div className="space-y-5">
+                    <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 px-4 sm:px-5 py-4 sm:py-3.5 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+                      <div className="min-w-0">
+                        <h3 className="text-sm font-extrabold text-[#0B1F3A] dark:text-white">
+                          {isRtl
+                            ? 'الاستوديوهات المتقدمة والتقويم ومجتمع المعلّمين والتحليلات'
+                            : 'Advanced Studios, Calendar, Community Feed & Analytics'}
+                        </h3>
+                        <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5 leading-relaxed">
+                          {isRtl
+                            ? 'أظهر أو أخفِ الأدوات المساندة للحفاظ على واجهة بداية هادئة وسريعة.'
+                            : 'Expand or collapse secondary widgets to keep your dashboard calm and focused.'}
+                        </p>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => setShowAdvancedDashboard((v) => !v)}
+                        className="w-full sm:w-auto min-h-[46px] sm:min-h-[40px] inline-flex items-center justify-center gap-2 sm:gap-1.5 px-4 py-2.5 sm:py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs font-extrabold text-[#0B1F3A] dark:text-white hover:border-[var(--brand-accent-strong)] active:scale-[0.98] transition-all whitespace-nowrap shrink-0 touch-manipulation cursor-pointer"
+                      >
+                        {showAdvancedDashboard ? (
+                          <>
+                            <ChevronUp className="w-4 h-4 shrink-0" />
+                            <span>{isRtl ? 'إخفاء الأدوات المتقدمة' : 'Hide Advanced Tools'}</span>
+                          </>
+                        ) : (
+                          <>
+                            <ChevronDown className="w-4 h-4 shrink-0" />
+                            <span>{isRtl ? 'عرض الأدوات والتقويم والتحليلات' : 'Show Tools & Analytics'}</span>
+                          </>
+                        )}
+                      </button>
+                    </div>
 
-                        // Lesson not in currently loaded page: open immediately with previewProj while fetching full owner doc silently
-                        recentlyCreatedProjectIdsRef.current.set(projId, Date.now());
-                        const openToken = workspaceOpenGuardRef.current.begin(projId);
-                        void preloadProjectWorkspace();
-                        setWorkspaceTab('hub');
-                        setFocusedHomeProjectId(projId);
-                        setMobileMenuOpen(false);
-                        setQuickSearchOpen(false);
-                        setActiveProject(previewProj);
-                        if (typeof window !== 'undefined') {
-                          window.scrollTo({ top: 0, behavior: 'auto' });
-                        }
-                        if (!user || isDemoSession) {
-                          return;
-                        }
-                        void fetchFullLessonProjectById(projId, previewProj.ownerId || user.uid)
-                          .then((fullProj) => {
-                            if (!fullProj) return;
-                            if (fullProj.ownerId === user.uid) {
-                              setProjects((prev) =>
-                                prev.some((p) => p.id === fullProj.id)
-                                  ? prev.map((p) => (p.id === fullProj.id ? fullProj : p))
-                                  : [fullProj, ...prev]
-                              );
-                            }
-                            if (!workspaceOpenGuardRef.current.isCurrent(openToken, projId)) return;
-                            setActiveProject(fullProj);
-                          })
-                          .catch(() => {
-                            // Keep already-opened preview project intact
-                          });
-                      }}
-                      onCloneLesson={(previewProj) => {
-                        setAdaptSourceProject(previewProj);
-                      }}
-                    />
-                  </Suspense>
-                )}
+                    {showAdvancedDashboard && (
+                      <div className="space-y-5">
+                        {/* Visual Daily AI Usage Meter & Remaining Lessons by Plan Tier */}
+                        <DailyAiUsageWidget
+                          uid={effectiveProfile.uid}
+                          planTier={effectiveProfile.planTier}
+                          totalHistoricalGenerations={effectiveProfile.aiGenerationsCount || 0}
+                          projects={projects}
+                          lang={lang}
+                          isDemoMode={isDemoSession}
+                          onStartNewLesson={() => handleNavClick('new')}
+                          onOpenSettings={() => handleNavClick('settings')}
+                        />
 
-                {/* Interactive Drag-and-Drop Teacher Calendar Synced with Task Reminder */}
-                {section === 'dashboard' && (
-                  <Suspense fallback={null}>
-                    <TeacherInteractiveCalendar
-                      projects={projects}
-                      lang={lang}
-                      onScheduleLesson={handleScheduleLessonFromCalendar}
-                      onBatchScheduleLessons={handleBatchScheduleLessonsFromCalendar}
-                      onOpenLessonPlan={(proj) => openProject(proj, 'plan')}
-                    />
-                  </Suspense>
-                )}
+                        {/* Latest 3 Lessons Produced by Teachers Across the Platform */}
+                        <Suspense fallback={null}>
+                          <RecentTeacherLessonsFeed
+                            lang={lang}
+                            currentUid={user?.uid || null}
+                            isAdmin={isAdmin}
+                            isDemoSession={isDemoSession}
+                            fallbackProjects={projects}
+                            onOpenOwnProject={(projId, previewProj) => {
+                              const match =
+                                projects.find((p) => p.id === projId) ||
+                                collaboratedProjects.find((p) => p.id === projId);
+                              if (match) {
+                                openProject(match, 'hub', previewProj);
+                                return;
+                              }
 
-                {/* Dashboard Monthly Activity Overview Charts */}
-                {section === 'dashboard' && (
-                  <Suspense fallback={null}>
-                    <ActivityOverviewWidget
-                      projects={projects}
-                      lang={lang}
-                      onStartNewLesson={() => handleNavClick('new')}
-                    />
-                  </Suspense>
+                              recentlyCreatedProjectIdsRef.current.set(projId, Date.now());
+                              const openToken = workspaceOpenGuardRef.current.begin(projId);
+                              void preloadProjectWorkspace();
+                              setWorkspaceTab('hub');
+                              setFocusedHomeProjectId(projId);
+                              setMobileMenuOpen(false);
+                              setQuickSearchOpen(false);
+                              setActiveProject(previewProj);
+                              if (typeof window !== 'undefined') {
+                                window.scrollTo({ top: 0, behavior: 'auto' });
+                              }
+                              if (!user || isDemoSession) {
+                                return;
+                              }
+                              void fetchFullLessonProjectById(projId, previewProj.ownerId || user.uid)
+                                .then((fullProj) => {
+                                  if (!fullProj) return;
+                                  if (fullProj.ownerId === user.uid) {
+                                    setProjects((prev) =>
+                                      prev.some((p) => p.id === fullProj.id)
+                                        ? prev.map((p) => (p.id === fullProj.id ? fullProj : p))
+                                        : [fullProj, ...prev]
+                                    );
+                                  }
+                                  if (!workspaceOpenGuardRef.current.isCurrent(openToken, projId)) return;
+                                  setActiveProject(fullProj);
+                                })
+                                .catch(() => {
+                                  // Keep already-opened preview project intact
+                                });
+                            }}
+                            onCloneLesson={(previewProj) => {
+                              setAdaptSourceProject(previewProj);
+                            }}
+                          />
+                        </Suspense>
+
+                        {/* Interactive Drag-and-Drop Teacher Calendar Synced with Task Reminder */}
+                        <Suspense fallback={null}>
+                          <TeacherInteractiveCalendar
+                            projects={projects}
+                            lang={lang}
+                            onScheduleLesson={handleScheduleLessonFromCalendar}
+                            onBatchScheduleLessons={handleBatchScheduleLessonsFromCalendar}
+                            onOpenLessonPlan={(proj) => openProject(proj, 'plan')}
+                          />
+                        </Suspense>
+
+                        {/* Dashboard Monthly Activity Overview Charts */}
+                        <Suspense fallback={null}>
+                          <ActivityOverviewWidget
+                            projects={projects}
+                            lang={lang}
+                            onStartNewLesson={() => handleNavClick('new')}
+                            onOpenDetailedAnalytics={() => setAnalyticsModalOpen(true)}
+                          />
+                        </Suspense>
+                      </div>
+                    )}
+                  </div>
                 )}
 
                 {/* Dashboard Gateway Card to Moved Executed Projects Hub */}
                 {section === 'dashboard' && (
-                  <section className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-5 sm:p-6 flex flex-wrap items-center justify-between gap-4 transition-colors">
-                    <div className="flex items-start gap-3.5 min-w-0">
-                      <div className="w-11 h-11 rounded-2xl bg-[#0B1F3A] text-[#D8BA75] flex items-center justify-center shrink-0">
+                  <section className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 sm:p-6 flex flex-wrap items-center justify-between gap-4 transition-colors">
+                    <div className="flex items-start gap-3 sm:gap-3.5 min-w-0">
+                      <div className="w-10 h-10 sm:w-11 sm:h-11 rounded-xl sm:rounded-2xl bg-[#0B1F3A] text-[#D8BA75] flex items-center justify-center shrink-0">
                         <FolderKanban className="w-5 h-5" />
                       </div>
                       <div className="min-w-0">
-                        <h2 className="text-base font-extrabold text-[#0B1F3A] dark:text-white flex flex-wrap items-center gap-2">
+                        <h2 className="text-sm sm:text-base font-extrabold text-[#0B1F3A] dark:text-white flex flex-wrap items-center gap-2">
                           <span>{isRtl ? 'كل الدروس والمشاريع المنفذة' : 'All Executed Lessons & Projects'}</span>
                           <span className="px-2 py-0.5 rounded-md bg-[#F8F3E6] dark:bg-slate-800 text-xs font-mono-num font-bold text-[#0B1F3A] dark:text-[#D8BA75]">
                             {effectiveProjectsCount + collaboratedProjects.length}
@@ -4673,7 +4739,7 @@ function SmartTeacherPlatform({
                     <button
                       type="button"
                       onClick={() => handleNavClick('executed-projects')}
-                      className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-[var(--brand-primary)] text-white text-xs sm:text-sm font-extrabold hover:bg-[var(--brand-primary-hover)] active:scale-[0.98] transition-all whitespace-nowrap cursor-pointer shrink-0"
+                      className="w-full sm:w-auto inline-flex items-center justify-center gap-2 px-4 py-2.5 min-h-[44px] sm:min-h-0 rounded-xl bg-[var(--brand-primary)] text-white text-xs sm:text-sm font-extrabold hover:bg-[var(--brand-primary-hover)] active:scale-[0.98] transition-all whitespace-nowrap cursor-pointer shrink-0"
                     >
                       <FolderKanban className="w-4 h-4 text-[var(--brand-accent)]" />
                       <span>{isRtl ? 'فتح خانة المشاريع المنفذة' : 'Open Executed Projects'}</span>
@@ -4704,12 +4770,12 @@ function SmartTeacherPlatform({
                               {isRtl ? `${collaboratedProjects.length} درس مشترك` : `${collaboratedProjects.length} shared`}
                             </span>
                           </div>
-                          <div className="divide-y divide-slate-100 dark:divide-slate-800">
+                          <div className="p-3 sm:p-4 space-y-2.5 bg-emerald-50/20 dark:bg-slate-950/30">
                             {collaboratedProjects.map((cProj) => (
                               <div
                                 key={cProj.id}
                                 onMouseEnter={() => prefetchProjectForWorkspace(cProj)}
-                                className="px-6 py-4 flex flex-wrap items-center justify-between gap-4 hover:bg-slate-50/70 dark:hover:bg-slate-800/40 transition-colors"
+                                className="lesson-library-card-row group rounded-xl border border-emerald-200/80 dark:border-emerald-900/60 bg-white dark:bg-slate-900/90 hover:border-emerald-400 dark:hover:border-emerald-600 px-4 sm:px-5 py-3.5 flex flex-wrap items-center justify-between gap-4"
                               >
                                 <div className="min-w-0">
                                   <div className="text-sm font-extrabold text-[#0B1F3A] dark:text-white truncate">
@@ -4757,7 +4823,7 @@ function SmartTeacherPlatform({
 
                       {/* Calm Projects List (All Executed Lessons) */}
                       <section className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl overflow-hidden transition-colors">
-                        <div className="px-6 py-4 border-b border-slate-200 dark:border-slate-800 flex flex-wrap items-center justify-between gap-3">
+                        <div className="px-4 sm:px-6 py-3.5 sm:py-4 border-b border-slate-200 dark:border-slate-800 flex flex-col sm:flex-row sm:flex-wrap sm:items-center justify-between gap-3">
                           <div>
                             <h2 className="text-base font-bold text-[#0B1F3A] dark:text-white">
                               {section === 'presentations'
@@ -4775,7 +4841,7 @@ function SmartTeacherPlatform({
                             </p>
                           </div>
 
-                    <div className="flex flex-wrap items-center gap-2">
+                    <div className="flex flex-col sm:flex-row sm:flex-wrap sm:items-center gap-2 w-full sm:w-auto">
                       <div className="relative w-full sm:w-56">
                         <Search className="w-4 h-4 text-slate-400 absolute top-1/2 -translate-y-1/2 start-3" />
                         <input
@@ -4783,15 +4849,16 @@ function SmartTeacherPlatform({
                           value={searchQuery}
                           onChange={(e) => setSearchQuery(e.target.value)}
                           placeholder={isRtl ? 'بحث في الدروس...' : 'Search lessons...'}
-                          className="w-full ps-9 pe-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs text-[#0B1F3A] dark:text-slate-100 focus:outline-none focus:border-[var(--brand-primary)]"
+                          className="w-full min-h-[44px] sm:min-h-0 ps-9 pe-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs text-[#0B1F3A] dark:text-slate-100 focus:outline-none focus:border-[var(--brand-primary)]"
                         />
                       </div>
 
+                      <div className="flex items-center gap-2 overflow-x-auto no-scrollbar pb-0.5 sm:pb-0 sm:flex-wrap sm:overflow-visible">
                       <button
                         type="button"
                         disabled={projects.length === 0}
                         onClick={() => setSummariesPdfModalOpen(true)}
-                        className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-emerald-300 dark:border-emerald-700/80 bg-[#EDF7F0] dark:bg-emerald-950/40 text-[#14532D] dark:text-emerald-300 hover:bg-emerald-100 dark:hover:bg-emerald-900/50 text-xs font-bold transition-colors whitespace-nowrap disabled:opacity-45"
+                        className="inline-flex items-center gap-1.5 min-h-[42px] sm:min-h-0 px-3 py-2 rounded-lg border border-emerald-300 dark:border-emerald-700/80 bg-[#EDF7F0] dark:bg-emerald-950/40 text-[#14532D] dark:text-emerald-300 hover:bg-emerald-100 dark:hover:bg-emerald-900/50 text-xs font-bold transition-colors whitespace-nowrap shrink-0 disabled:opacity-45"
                       >
                         <FileDown className="w-3.5 h-3.5" />
                         <span>
@@ -4801,8 +4868,35 @@ function SmartTeacherPlatform({
 
                       <button
                         type="button"
+                        disabled={visibleProjects.length === 0 || exportingExcel}
+                        onClick={() => void handleExportCurrentLessonsExcel()}
+                        title={
+                          isRtl
+                            ? 'تصدير قائمة الدروس الحالية بالكامل في ملف Excel (.xlsx) منسّق مع تفاصيل المعلم والصف وورقة ملخص الصفوف'
+                            : 'Export the entire current lessons list as a formatted Excel (.xlsx) spreadsheet with teacher and grade details'
+                        }
+                        className="inline-flex items-center gap-1.5 min-h-[42px] sm:min-h-0 px-3 py-2 rounded-lg border border-teal-300 dark:border-teal-700/80 bg-teal-50/90 dark:bg-teal-950/40 text-teal-900 dark:text-teal-200 hover:bg-teal-100 dark:hover:bg-teal-900/50 text-xs font-bold transition-colors whitespace-nowrap shrink-0 disabled:opacity-45 cursor-pointer disabled:cursor-not-allowed"
+                      >
+                        {exportingExcel ? (
+                          <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                        ) : (
+                          <FileSpreadsheet className="w-3.5 h-3.5 text-teal-700 dark:text-teal-300" />
+                        )}
+                        <span>
+                          {exportingExcel
+                            ? isRtl
+                              ? 'جارٍ تصدير Excel...'
+                              : 'Exporting Excel...'
+                            : isRtl
+                            ? `تصدير Excel (${visibleProjects.length})`
+                            : `Export Excel (${visibleProjects.length})`}
+                        </span>
+                      </button>
+
+                      <button
+                        type="button"
                         onClick={() => handleNavClick('lesson-bank')}
-                        className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-cyan-200 dark:border-cyan-800/70 bg-cyan-50/70 dark:bg-cyan-950/30 text-cyan-800 dark:text-cyan-300 hover:bg-cyan-100/80 dark:hover:bg-cyan-900/40 text-xs font-bold transition-colors whitespace-nowrap"
+                        className="inline-flex items-center gap-1.5 min-h-[42px] sm:min-h-0 px-3 py-2 rounded-lg border border-cyan-200 dark:border-cyan-800/70 bg-cyan-50/70 dark:bg-cyan-950/30 text-cyan-800 dark:text-cyan-300 hover:bg-cyan-100/80 dark:hover:bg-cyan-900/40 text-xs font-bold transition-colors whitespace-nowrap shrink-0"
                       >
                         <Archive className="w-3.5 h-3.5" />
                         <span>{isRtl ? 'بحث بالشاهد أو الآية' : 'Search by Quote/Verse'}</span>
@@ -4821,7 +4915,7 @@ function SmartTeacherPlatform({
                             return next;
                           });
                         }}
-                        className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border text-xs font-bold transition-colors whitespace-nowrap disabled:opacity-45 ${
+                        className={`inline-flex items-center gap-1.5 min-h-[42px] sm:min-h-0 px-3 py-2 rounded-lg border text-xs font-bold transition-colors whitespace-nowrap shrink-0 disabled:opacity-45 ${
                           bulkSelectMode
                             ? 'border-[#0B1F3A] bg-[#0B1F3A] text-white'
                             : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:border-[var(--brand-accent-strong)]'
@@ -4842,7 +4936,7 @@ function SmartTeacherPlatform({
                       <button
                         type="button"
                         onClick={() => setShowHomeFilters((prev) => !prev)}
-                        className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border text-xs font-semibold transition-colors whitespace-nowrap ${
+                        className={`inline-flex items-center gap-1.5 min-h-[42px] sm:min-h-0 px-3 py-2 rounded-lg border text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${
                           showHomeFilters || stageFilter !== 'all' || gradeFilter !== 'all' || semesterFilter !== 'all' || groupByGrade
                             ? 'border-[var(--brand-accent-strong)] bg-[var(--brand-accent-soft)] text-[#0B1F3A] dark:text-white'
                             : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-700'
@@ -4852,6 +4946,7 @@ function SmartTeacherPlatform({
                         <span>{isRtl ? 'تصفية وترتيب' : 'Filter'}</span>
                         <ChevronDown className={`w-3.5 h-3.5 text-slate-400 transition-transform ${showHomeFilters ? 'rotate-180' : ''}`} />
                       </button>
+                      </div>
                     </div>
                   </div>
 
@@ -4976,7 +5071,7 @@ function SmartTeacherPlatform({
                         <div className="flex items-center p-0.5 bg-slate-200/70 dark:bg-slate-800 rounded-lg">
                           <button
                             type="button"
-                            onClick={() => setGroupByGrade(false)}
+                            onClick={() => startLibraryTransition(() => setGroupByGrade(false))}
                             className={`flex items-center gap-1 px-2.5 py-1 rounded-md text-xs font-bold transition-colors ${
                               !groupByGrade ? 'bg-white dark:bg-slate-700 text-[#0B1F3A] dark:text-white shadow-xs' : 'text-slate-600 dark:text-slate-400'
                             }`}
@@ -4987,7 +5082,7 @@ function SmartTeacherPlatform({
                           </button>
                           <button
                             type="button"
-                            onClick={() => setGroupByGrade(true)}
+                            onClick={() => startLibraryTransition(() => setGroupByGrade(true))}
                             className={`flex items-center gap-1 px-2.5 py-1 rounded-md text-xs font-bold transition-colors ${
                               groupByGrade ? 'bg-white dark:bg-slate-700 text-[#0B1F3A] dark:text-white shadow-xs' : 'text-slate-600 dark:text-slate-400'
                             }`}
@@ -5001,417 +5096,178 @@ function SmartTeacherPlatform({
                     </div>
                   )}
 
-                  {loadingProjects ? (
-                    <div className="p-8 space-y-3">
-                      {[1, 2, 3].map((n) => (
-                        <div key={n} className="h-12 bg-slate-100 dark:bg-slate-800 rounded-lg animate-pulse" />
-                      ))}
-                    </div>
-                  ) : visibleProjects.length === 0 ? (
-                    <div className="p-12 text-center space-y-4">
-                      <BookOpen className="w-8 h-8 text-[var(--brand-accent-strong)] dark:text-[var(--brand-accent)] mx-auto" />
-                      <div>
-                        <p className="text-sm font-bold text-[#0B1F3A] dark:text-slate-100">
-                          {isRtl ? 'لا توجد مشاريع مطابقة بعد' : 'No matching projects yet'}
-                        </p>
-                        <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
-                          {isRtl
-                            ? 'ابدأ برفع ملف درس PDF أو صور صفحات الكتاب لتحويلها إلى حصة تعليمية متكاملة.'
-                            : 'Upload a lesson PDF or images to build your first complete lesson package.'}
-                        </p>
+                  {(() => {
+                    libraryRowHandlersRef.current = {
+                      prefetch: prefetchProjectForWorkspace,
+                      toggleSelect: toggleLibraryProjectSelection,
+                      openProject,
+                      generateSummary: (p) => void handleGenerateExecutiveSummaryForProject(p),
+                      openAudio: openAudioBriefingForProject,
+                      assignFolder: (p, fid) => void handleAssignProjectFolder(p, fid),
+                      openQr: openQrModalForProject,
+                      openShare: openShareModalForProject,
+                      openAdapt: openAdaptModalForProject,
+                      confirmDelete: (p) => void handleDeleteProject(p),
+                    };
+                    const rowTargetTab: WorkspaceTab =
+                      section === 'presentations'
+                        ? 'presentation'
+                        : section === 'interactive'
+                        ? 'interactive'
+                        : 'hub';
+
+                    if (loadingProjects) {
+                      return (
+                        <div className="p-8 space-y-3">
+                          {[1, 2, 3].map((n) => (
+                            <div key={n} className="h-12 bg-slate-100 dark:bg-slate-800 rounded-lg animate-pulse" />
+                          ))}
+                        </div>
+                      );
+                    }
+
+                    if (visibleProjects.length === 0) {
+                      return (
+                        <div className="p-12 text-center space-y-4">
+                          <BookOpen className="w-8 h-8 text-[var(--brand-accent-strong)] dark:text-[var(--brand-accent)] mx-auto" />
+                          <div>
+                            <p className="text-sm font-bold text-[#0B1F3A] dark:text-slate-100">
+                              {isRtl ? 'لا توجد مشاريع مطابقة بعد' : 'No matching projects yet'}
+                            </p>
+                            <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
+                              {isRtl
+                                ? 'ابدأ برفع ملف درس PDF أو صور صفحات الكتاب لتحويلها إلى حصة تعليمية متكاملة.'
+                                : 'Upload a lesson PDF or images to build your first complete lesson package.'}
+                            </p>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => handleNavClick('new')}
+                            className="px-5 py-2.5 rounded-lg bg-[var(--brand-primary)] text-white text-xs font-bold hover:bg-[var(--brand-primary-hover)]"
+                          >
+                            {copy.nav.newProject}
+                          </button>
+                        </div>
+                      );
+                    }
+
+                    if (groupByGrade) {
+                      return (
+                        <div className="divide-y divide-slate-200 dark:divide-slate-800">
+                          {slicedGroupedByGrade.groups.map(({ groupKey, totalCount, items }) => (
+                            <div key={groupKey}>
+                              <div className="px-6 py-2.5 bg-[#FFFDF8] dark:bg-slate-950/60 border-b border-slate-100 dark:border-slate-800 flex items-center justify-between">
+                                <div className="flex items-center gap-2">
+                                  <FolderOpen className="w-4 h-4 text-[var(--brand-accent-strong)] dark:text-[var(--brand-accent)]" />
+                                  <span className="text-xs font-extrabold text-[#0B1F3A] dark:text-slate-100">
+                                    {groupKey}
+                                  </span>
+                                </div>
+                                <span className="text-[11px] font-mono-num font-bold text-[var(--brand-accent-strong)] dark:text-[var(--brand-accent)]">
+                                  {items.length < totalCount
+                                    ? `${items.length} / ${totalCount}`
+                                    : totalCount}{' '}
+                                  {isRtl ? 'دروس' : 'lessons'}
+                                </span>
+                              </div>
+                              <div className="p-3 sm:p-4 space-y-2.5 bg-[#F8FAFD]/60 dark:bg-slate-950/35">
+                                {items.map((proj) => (
+                                  <LessonLibraryRowCard
+                                    key={proj.id}
+                                    project={proj}
+                                    lang={lang}
+                                    minutesLabel={copy.common.minutes}
+                                    deleteLabel={copy.common.delete}
+                                    targetTab={rowTargetTab}
+                                    assignedFolder={proj.folderId ? folderById.get(proj.folderId) : undefined}
+                                    lessonFolders={lessonFolders}
+                                    bulkSelectMode={bulkSelectMode}
+                                    isSelected={Boolean(selectedLibraryIds[proj.id])}
+                                    isFocused={focusedHomeProjectId === proj.id}
+                                    isGeneratingSummary={generatingSummaryProjectId === proj.id}
+                                    canGenerateAiSummary={!isDemoSession && isOnline && !proj.isDemoSample}
+                                    showGrade={false}
+                                    showDeleteAction={false}
+                                    isConfirmingDelete={false}
+                                    onPrefetch={stableLibraryPrefetch}
+                                    onToggleSelect={stableLibraryToggleSelect}
+                                    onOpenProject={stableLibraryOpenProject}
+                                    onGenerateAiSummary={stableLibraryGenerateSummary}
+                                    onOpenAudioBriefing={stableLibraryOpenAudio}
+                                    onAssignFolder={stableLibraryAssignFolder}
+                                    onOpenQr={stableLibraryOpenQr}
+                                    onOpenShare={stableLibraryOpenShare}
+                                    onOpenAdapt={stableLibraryOpenAdapt}
+                                    onRequestDelete={setConfirmDeleteId}
+                                    onConfirmDelete={stableLibraryConfirmDelete}
+                                  />
+                                ))}
+                              </div>
+                            </div>
+                          ))}
+                        </div>
+                      );
+                    }
+
+                    return (
+                      <div className="p-3 sm:p-4 space-y-2.5 bg-[#F8FAFD]/60 dark:bg-slate-950/35">
+                        {visibleProjects.slice(0, libraryRenderLimit).map((proj) => (
+                          <LessonLibraryRowCard
+                            key={proj.id}
+                            project={proj}
+                            lang={lang}
+                            minutesLabel={copy.common.minutes}
+                            deleteLabel={copy.common.delete}
+                            targetTab={rowTargetTab}
+                            assignedFolder={proj.folderId ? folderById.get(proj.folderId) : undefined}
+                            lessonFolders={lessonFolders}
+                            bulkSelectMode={bulkSelectMode}
+                            isSelected={Boolean(selectedLibraryIds[proj.id])}
+                            isFocused={focusedHomeProjectId === proj.id}
+                            isGeneratingSummary={generatingSummaryProjectId === proj.id}
+                            canGenerateAiSummary={!isDemoSession && isOnline && !proj.isDemoSample}
+                            showGrade={true}
+                            showDeleteAction={!isDemoSession && !proj.isDemoSample}
+                            isConfirmingDelete={confirmDeleteId === proj.id}
+                            onPrefetch={stableLibraryPrefetch}
+                            onToggleSelect={stableLibraryToggleSelect}
+                            onOpenProject={stableLibraryOpenProject}
+                            onGenerateAiSummary={stableLibraryGenerateSummary}
+                            onOpenAudioBriefing={stableLibraryOpenAudio}
+                            onAssignFolder={stableLibraryAssignFolder}
+                            onOpenQr={stableLibraryOpenQr}
+                            onOpenShare={stableLibraryOpenShare}
+                            onOpenAdapt={stableLibraryOpenAdapt}
+                            onRequestDelete={setConfirmDeleteId}
+                            onConfirmDelete={stableLibraryConfirmDelete}
+                          />
+                        ))}
                       </div>
+                    );
+                  })()}
+
+                  {/* Progressive local reveal sentinel + manual reveal button (0 Firestore reads) */}
+                  {hasMoreLocalLessonsToReveal && (
+                    <div
+                      ref={libraryRevealSentinelRef}
+                      className="px-6 py-3 border-t border-slate-100 dark:border-slate-800 bg-[#FAFBFD] dark:bg-slate-950/30 flex flex-wrap items-center justify-center gap-3"
+                    >
                       <button
                         type="button"
-                        onClick={() => handleNavClick('new')}
-                        className="px-5 py-2.5 rounded-lg bg-[var(--brand-primary)] text-white text-xs font-bold hover:bg-[var(--brand-primary-hover)]"
+                        onClick={() =>
+                          startLibraryTransition(() =>
+                            setLibraryRenderLimit((n) => n + libraryBatchSize)
+                          )
+                        }
+                        className="min-h-[42px] inline-flex items-center gap-1.5 px-4 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-bold text-[#0B1F3A] dark:text-white hover:border-[var(--brand-accent-strong)] transition-colors cursor-pointer"
                       >
-                        {copy.nav.newProject}
+                        <ChevronDown className="w-3.5 h-3.5 text-[var(--brand-accent-strong)]" />
+                        <span>
+                          {isRtl
+                            ? `عرض المزيد من الدروس المحمّلة (${visibleProjects.length - libraryRenderLimit} متبقٍ)`
+                            : `Show More Loaded Lessons (${visibleProjects.length - libraryRenderLimit} left)`}
+                        </span>
                       </button>
-                    </div>
-                  ) : groupByGrade ? (
-                    <div className="divide-y divide-slate-200 dark:divide-slate-800">
-                      {groupedByGrade.map(([gradeName, gradeProjects]) => (
-                        <div key={gradeName}>
-                          <div className="px-6 py-2.5 bg-[#FFFDF8] dark:bg-slate-950/60 border-b border-slate-100 dark:border-slate-800 flex items-center justify-between">
-                            <div className="flex items-center gap-2">
-                              <FolderOpen className="w-4 h-4 text-[var(--brand-accent-strong)] dark:text-[var(--brand-accent)]" />
-                              <span className="text-xs font-extrabold text-[#0B1F3A] dark:text-slate-100">{gradeName}</span>
-                            </div>
-                            <span className="text-[11px] font-mono-num font-bold text-[var(--brand-accent-strong)] dark:text-[var(--brand-accent)]">
-                              {gradeProjects.length} {isRtl ? 'دروس' : 'lessons'}
-                            </span>
-                          </div>
-                          <div className="divide-y divide-slate-100 dark:divide-slate-800/80">
-                            {gradeProjects.map((proj) => {
-                              const targetTab: WorkspaceTab =
-                                section === 'presentations'
-                                  ? 'presentation'
-                                  : section === 'interactive'
-                                  ? 'interactive'
-                                  : 'hub';
-                              const assignedFolder = lessonFolders.find((f) => f.id === proj.folderId);
-                              const scheduleCue = proj.scheduledSession?.date
-                                ? evaluateScheduleProximity(proj.scheduledSession, lang)
-                                : null;
-                              const isRowSelected = Boolean(selectedLibraryIds[proj.id]);
-                              return (
-                                <div
-                                  key={proj.id}
-                                  onMouseEnter={() => prefetchProjectForWorkspace(proj)}
-                                  className={`px-4 sm:px-6 py-3.5 transition-colors flex flex-wrap items-center justify-between gap-3 sm:gap-4 ${
-                                    isRowSelected
-                                      ? 'bg-amber-50/70 dark:bg-amber-950/20'
-                                      : focusedHomeProjectId === proj.id
-                                      ? 'bg-[#F8F3E6]/60 dark:bg-slate-800/70 ring-1 ring-inset ring-[#C6A253]/35'
-                                      : 'hover:bg-[#F7F9FC] dark:hover:bg-slate-800/50'
-                                  }`}
-                                >
-                                  {bulkSelectMode && (
-                                    <button
-                                      type="button"
-                                      onClick={() => toggleLibraryProjectSelection(proj.id)}
-                                      aria-label={isRtl ? `تحديد ${proj.title}` : `Select ${proj.title}`}
-                                      className="p-1 rounded-md text-[#0B1F3A] dark:text-slate-100 hover:bg-slate-200/70 dark:hover:bg-slate-700 shrink-0"
-                                    >
-                                      {isRowSelected ? (
-                                        <CheckSquare className="w-5 h-5 text-[#0B1F3A] dark:text-[#E5C67E]" />
-                                      ) : (
-                                        <Square className="w-5 h-5 text-slate-400" />
-                                      )}
-                                    </button>
-                                  )}
-                                  <div
-                                    onClick={() =>
-                                      bulkSelectMode
-                                        ? toggleLibraryProjectSelection(proj.id)
-                                        : openProject(proj, targetTab)
-                                    }
-                                    className="min-w-0 flex-1 cursor-pointer"
-                                  >
-                                    <p className="text-sm font-bold text-[#0B1F3A] dark:text-slate-100 truncate hover:text-[var(--brand-accent-strong)] dark:hover:text-[var(--brand-accent)] transition-colors">
-                                      {proj.title}
-                                    </p>
-                                    <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500 dark:text-slate-400 mt-1">
-                                      <span>{proj.subject}</span>
-                                      {proj.semester && (
-                                        <>
-                                          <span>·</span>
-                                          <span>{proj.semester}</span>
-                                        </>
-                                      )}
-                                      <span>·</span>
-                                      <span className="font-mono-num">
-                                        {proj.durationMinutes} {copy.common.minutes}
-                                      </span>
-                                      <span>·</span>
-                                      <span className="font-mono-num">{formatTimestamp(proj.updatedAt, lang)}</span>
-                                      {assignedFolder && (
-                                        <>
-                                          <span>·</span>
-                                          <span className="inline-flex items-center gap-1 font-semibold text-[#0B1F3A] dark:text-slate-200">
-                                            <span
-                                              className="w-2 h-2 rounded-full shrink-0"
-                                              style={{ backgroundColor: getFolderColorMeta(assignedFolder.color).swatchHex }}
-                                            />
-                                            <span>{assignedFolder.name}</span>
-                                          </span>
-                                        </>
-                                      )}
-                                      {scheduleCue && (
-                                        <>
-                                          <span>·</span>
-                                          <span className="font-semibold text-indigo-700 dark:text-indigo-300">
-                                            {scheduleCue.humanLabel}
-                                          </span>
-                                        </>
-                                      )}
-                                    </div>
-                                    <LessonExecutiveSummaryBlock
-                                      project={proj}
-                                      lang={lang}
-                                      generating={generatingSummaryProjectId === proj.id}
-                                      canGenerateAi={!isDemoSession && isOnline && !proj.isDemoSample}
-                                      onGenerateAiSummary={handleGenerateExecutiveSummaryForProject}
-                                      onOpenAudioBriefing={(p) => openAudioBriefingForProject(p)}
-                                    />
-                                  </div>
-                                  <div className="flex flex-wrap items-center gap-1.5 sm:gap-2 w-full sm:w-auto justify-between sm:justify-end pt-2 sm:pt-0 border-t sm:border-t-0 border-slate-100 dark:border-slate-800/70 shrink-0">
-                                    {lessonFolders.length > 0 && (
-                                      <select
-                                        value={assignedFolder ? assignedFolder.id : ''}
-                                        onChange={(e) => void handleAssignProjectFolder(proj, e.target.value)}
-                                        aria-label={isRtl ? 'نقل الدرس إلى مجلد' : 'Move lesson to folder'}
-                                        className="max-w-[140px] min-h-[38px] sm:min-h-0 px-2 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-[11px] font-semibold text-slate-700 dark:text-slate-200 focus:outline-none focus:border-[var(--brand-accent-strong)]"
-                                      >
-                                        <option value="">{isRtl ? 'بدون مجلد' : 'No Folder'}</option>
-                                        {lessonFolders.map((f) => (
-                                          <option key={f.id} value={f.id}>
-                                            {f.name}
-                                          </option>
-                                        ))}
-                                      </select>
-                                    )}
-                                    <button
-                                      type="button"
-                                      onClick={() => openQrModalForProject(proj)}
-                                      className={`inline-flex items-center gap-1 px-2.5 py-2 rounded-lg border text-xs font-bold transition-colors whitespace-nowrap ${
-                                        proj.isShared && proj.shareToken
-                                          ? 'border-emerald-300 dark:border-emerald-800 bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-100 dark:hover:bg-emerald-950/60'
-                                          : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:border-[var(--brand-accent-strong)]'
-                                      }`}
-                                      title={
-                                        isRtl
-                                          ? 'توليد وتصدير رمز QR السريع للطلاب'
-                                          : 'Quick Student QR Code Export'
-                                      }
-                                    >
-                                      <QrCode className="w-3.5 h-3.5" />
-                                      <span>QR</span>
-                                    </button>
-                                    <button
-                                      type="button"
-                                      onClick={() => openShareModalForProject(proj)}
-                                      className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border text-xs font-bold transition-colors whitespace-nowrap ${
-                                        proj.isShared && proj.shareToken
-                                          ? 'border-emerald-300 dark:border-emerald-800 bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-100 dark:hover:bg-emerald-950/60'
-                                          : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:border-[var(--brand-accent-strong)]'
-                                      }`}
-                                      title={isRtl ? 'مشاركة الدرس عبر رابط عام للقراءة فقط' : 'Share public read-only link'}
-                                    >
-                                      <Share2 className="w-3.5 h-3.5" />
-                                      <span>{isRtl ? 'مشاركة' : 'Share'}</span>
-                                    </button>
-                                    <button
-                                      type="button"
-                                      onClick={() => openAdaptModalForProject(proj)}
-                                      className="p-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:border-[var(--brand-accent-strong)]"
-                                      title={isRtl ? 'استنساخ وتكييف الدرس لمستوى آخر' : 'Duplicate & Adapt Lesson'}
-                                    >
-                                      <CopyPlus className="w-3.5 h-3.5 text-[var(--brand-accent-strong)] dark:text-[var(--brand-accent)]" />
-                                    </button>
-                                    <button
-                                      type="button"
-                                      onPointerDown={() => prefetchProjectForWorkspace(proj)}
-                                      onFocus={() => prefetchProjectForWorkspace(proj)}
-                                      onClick={(e) => {
-                                        e.stopPropagation();
-                                        openProject(proj, targetTab);
-                                      }}
-                                      className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-[var(--brand-primary)] text-white text-xs font-bold hover:bg-[var(--brand-primary-hover)] active:scale-[0.98] transition-all whitespace-nowrap cursor-pointer"
-                                    >
-                                      <LayoutGrid className="w-3.5 h-3.5 text-[var(--brand-accent)]" />
-                                      <span>{isRtl ? 'فتح في مساحة العمل' : 'Open in Workspace'}</span>
-                                    </button>
-                                  </div>
-                                </div>
-                              );
-                            })}
-                          </div>
-                        </div>
-                      ))}
-                    </div>
-                  ) : (
-                    <div className="divide-y divide-slate-100 dark:divide-slate-800/80">
-                      {visibleProjects.map((proj) => {
-                        const targetTab: WorkspaceTab =
-                          section === 'presentations'
-                            ? 'presentation'
-                            : section === 'interactive'
-                            ? 'interactive'
-                            : 'hub';
-                        const assignedFolder = lessonFolders.find((f) => f.id === proj.folderId);
-                        const scheduleCue = proj.scheduledSession?.date
-                          ? evaluateScheduleProximity(proj.scheduledSession, lang)
-                          : null;
-                        const isRowSelected = Boolean(selectedLibraryIds[proj.id]);
-                        return (
-                          <div
-                            key={proj.id}
-                            onMouseEnter={() => prefetchProjectForWorkspace(proj)}
-                            className={`px-4 sm:px-6 py-4 transition-colors flex flex-wrap items-center justify-between gap-3 sm:gap-4 ${
-                              isRowSelected
-                                ? 'bg-amber-50/70 dark:bg-amber-950/20'
-                                : focusedHomeProjectId === proj.id
-                                ? 'bg-[#F8F3E6]/60 dark:bg-slate-800/70 ring-1 ring-inset ring-[#C6A253]/35'
-                                : 'hover:bg-[#F7F9FC] dark:hover:bg-slate-800/50'
-                            }`}
-                          >
-                            {bulkSelectMode && (
-                              <button
-                                type="button"
-                                onClick={() => toggleLibraryProjectSelection(proj.id)}
-                                aria-label={isRtl ? `تحديد ${proj.title}` : `Select ${proj.title}`}
-                                className="p-1 rounded-md text-[#0B1F3A] dark:text-slate-100 hover:bg-slate-200/70 dark:hover:bg-slate-700 shrink-0"
-                              >
-                                {isRowSelected ? (
-                                  <CheckSquare className="w-5 h-5 text-[#0B1F3A] dark:text-[#E5C67E]" />
-                                ) : (
-                                  <Square className="w-5 h-5 text-slate-400" />
-                                )}
-                              </button>
-                            )}
-                            <div
-                              onClick={() =>
-                                bulkSelectMode
-                                  ? toggleLibraryProjectSelection(proj.id)
-                                  : openProject(proj, targetTab)
-                              }
-                              className="min-w-0 flex-1 cursor-pointer"
-                            >
-                              <p className="text-sm font-bold text-[#0B1F3A] dark:text-slate-100 truncate hover:text-[var(--brand-accent-strong)] dark:hover:text-[var(--brand-accent)] transition-colors">
-                                {proj.title}
-                              </p>
-                              <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500 dark:text-slate-400 mt-1">
-                                <span>{proj.subject}</span>
-                                {proj.grade && (
-                                  <>
-                                    <span>·</span>
-                                    <span className="font-semibold text-[#0B1F3A] dark:text-slate-200">{proj.grade}</span>
-                                  </>
-                                )}
-                                {proj.semester && (
-                                  <>
-                                    <span>·</span>
-                                    <span>{proj.semester}</span>
-                                  </>
-                                )}
-                                <span>·</span>
-                                <span className="font-mono-num">
-                                  {proj.durationMinutes} {copy.common.minutes}
-                                </span>
-                                <span>·</span>
-                                <span className="font-mono-num">{formatTimestamp(proj.updatedAt, lang)}</span>
-                                {assignedFolder && (
-                                  <>
-                                    <span>·</span>
-                                    <span className="inline-flex items-center gap-1 font-semibold text-[#0B1F3A] dark:text-slate-200">
-                                      <span
-                                        className="w-2 h-2 rounded-full shrink-0"
-                                        style={{ backgroundColor: getFolderColorMeta(assignedFolder.color).swatchHex }}
-                                      />
-                                      <span>{assignedFolder.name}</span>
-                                    </span>
-                                  </>
-                                )}
-                                {scheduleCue && (
-                                  <>
-                                    <span>·</span>
-                                    <span className="font-semibold text-indigo-700 dark:text-indigo-300">
-                                      {scheduleCue.humanLabel}
-                                    </span>
-                                  </>
-                                )}
-                              </div>
-                              <LessonExecutiveSummaryBlock
-                                project={proj}
-                                lang={lang}
-                                generating={generatingSummaryProjectId === proj.id}
-                                canGenerateAi={!isDemoSession && isOnline && !proj.isDemoSample}
-                                onGenerateAiSummary={handleGenerateExecutiveSummaryForProject}
-                                onOpenAudioBriefing={(p) => openAudioBriefingForProject(p)}
-                              />
-                            </div>
-
-                            <div className="flex flex-wrap items-center gap-1.5 sm:gap-2 w-full sm:w-auto justify-between sm:justify-end pt-2.5 sm:pt-0 border-t sm:border-t-0 border-slate-100 dark:border-slate-800/70 shrink-0">
-                              {lessonFolders.length > 0 && (
-                                <select
-                                  value={assignedFolder ? assignedFolder.id : ''}
-                                  onChange={(e) => void handleAssignProjectFolder(proj, e.target.value)}
-                                  aria-label={isRtl ? 'نقل الدرس إلى مجلد' : 'Move lesson to folder'}
-                                  className="max-w-[140px] min-h-[38px] sm:min-h-0 px-2 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-[11px] font-semibold text-slate-700 dark:text-slate-200 focus:outline-none focus:border-[var(--brand-accent-strong)]"
-                                >
-                                  <option value="">{isRtl ? 'بدون مجلد' : 'No Folder'}</option>
-                                  {lessonFolders.map((f) => (
-                                    <option key={f.id} value={f.id}>
-                                      {f.name}
-                                    </option>
-                                  ))}
-                                </select>
-                              )}
-                              <button
-                                type="button"
-                                onClick={() => openQrModalForProject(proj)}
-                                className={`inline-flex items-center gap-1 px-2.5 py-2 rounded-lg border text-xs font-bold transition-colors whitespace-nowrap ${
-                                  proj.isShared && proj.shareToken
-                                    ? 'border-emerald-300 dark:border-emerald-800 bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-100 dark:hover:bg-emerald-950/60'
-                                    : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:border-[var(--brand-accent-strong)]'
-                                }`}
-                                title={
-                                  isRtl
-                                    ? 'توليد وتصدير رمز QR السريع للطلاب'
-                                    : 'Quick Student QR Code Export'
-                                }
-                              >
-                                <QrCode className="w-3.5 h-3.5" />
-                                <span>QR</span>
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => openShareModalForProject(proj)}
-                                className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border text-xs font-bold transition-colors whitespace-nowrap ${
-                                  proj.isShared && proj.shareToken
-                                    ? 'border-emerald-300 dark:border-emerald-800 bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-100 dark:hover:bg-emerald-950/60'
-                                    : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:border-[var(--brand-accent-strong)]'
-                                }`}
-                                title={isRtl ? 'مشاركة الدرس عبر رابط عام للقراءة فقط' : 'Share public read-only link'}
-                              >
-                                <Share2 className="w-3.5 h-3.5" />
-                                <span>{isRtl ? 'مشاركة' : 'Share'}</span>
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => openAdaptModalForProject(proj)}
-                                className="p-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:border-[var(--brand-accent-strong)]"
-                                title={isRtl ? 'استنساخ وتكييف الدرس لمستوى آخر' : 'Duplicate & Adapt Lesson'}
-                              >
-                                <CopyPlus className="w-3.5 h-3.5 text-[var(--brand-accent-strong)] dark:text-[var(--brand-accent)]" />
-                              </button>
-                              <button
-                                type="button"
-                                onPointerDown={() => prefetchProjectForWorkspace(proj)}
-                                onFocus={() => prefetchProjectForWorkspace(proj)}
-                                onClick={(e) => {
-                                  e.stopPropagation();
-                                  openProject(proj, targetTab);
-                                }}
-                                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-[var(--brand-primary)] text-white text-xs font-bold hover:bg-[var(--brand-primary-hover)] active:scale-[0.98] transition-all whitespace-nowrap cursor-pointer"
-                              >
-                                <LayoutGrid className="w-3.5 h-3.5 text-[var(--brand-accent)]" />
-                                <span>{isRtl ? 'فتح في مساحة العمل' : 'Open in Workspace'}</span>
-                              </button>
-                              {!isDemoSession && !proj.isDemoSample && (
-                                confirmDeleteId === proj.id ? (
-                                  <div className="flex items-center gap-1.5">
-                                    <button
-                                      type="button"
-                                      onClick={() => void handleDeleteProject(proj)}
-                                      className="px-2.5 py-1.5 rounded-lg bg-red-600 text-white text-xs font-bold hover:bg-red-700"
-                                    >
-                                      {isRtl ? 'تأكيد الحذف' : 'Confirm'}
-                                    </button>
-                                    <button
-                                      type="button"
-                                      onClick={() => setConfirmDeleteId(null)}
-                                      className="px-2 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-semibold text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800"
-                                    >
-                                      {isRtl ? 'إلغاء' : 'Cancel'}
-                                    </button>
-                                  </div>
-                                ) : (
-                                  <button
-                                    type="button"
-                                    onClick={() => setConfirmDeleteId(proj.id)}
-                                    className="p-2 rounded-lg text-slate-400 hover:text-red-600 hover:bg-red-50 dark:hover:bg-red-950/40"
-                                    title={copy.common.delete}
-                                  >
-                                    <Trash2 className="w-4 h-4" />
-                                  </button>
-                                )
-                              )}
-                            </div>
-                          </div>
-                        );
-                      })}
                     </div>
                   )}
 
@@ -5427,7 +5283,7 @@ function SmartTeacherPlatform({
                           type="button"
                           disabled={loadingMoreProjects}
                           onClick={() => void handleLoadMoreProjects()}
-                          className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-[var(--brand-primary)] text-white text-xs font-bold hover:bg-[var(--brand-primary-hover)] disabled:opacity-60 transition-colors whitespace-nowrap"
+                          className="min-h-[42px] inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-[var(--brand-primary)] text-white text-xs font-bold hover:bg-[var(--brand-primary-hover)] disabled:opacity-60 transition-colors whitespace-nowrap"
                         >
                           {loadingMoreProjects ? (
                             <Loader2 className="w-3.5 h-3.5 animate-spin" />
@@ -5472,6 +5328,9 @@ function SmartTeacherPlatform({
                             setWizardInitialMode('quick');
                             navigateToHash('#/new-project');
                           }}
+                          onOpenAnalytics={() => setAnalyticsModalOpen(true)}
+                          onExportExcel={(list, label) => void handleExportCurrentLessonsExcel(list, label)}
+                          exportingExcel={exportingExcel}
                           allLessonsSection={executedLessonsManagement}
                         />
                       </Suspense>
@@ -5617,6 +5476,264 @@ function SmartTeacherPlatform({
         </Suspense>
       )}
 
+      {voicePrepOpen && (
+        <Suspense fallback={null}>
+          <VoiceToLessonModal
+            open={voicePrepOpen}
+            lang={lang}
+            onClose={() => setVoicePrepOpen(false)}
+            onCreateFromBlueprint={async (bp) => {
+              const nowIso = new Date().toISOString();
+              const newId = `proj_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+              const ownerId = user?.uid || effectiveProfile.uid || 'demo';
+              const newProj: LessonProject = {
+                id: newId,
+                ownerId,
+                title: bp.suggestedTitle,
+                subject: bp.suggestedSubject || (isRtl ? 'التربية الدينية' : 'General Studies'),
+                stage: isRtl ? 'التعليم الأساسي' : 'General Stage',
+                grade: bp.suggestedGrade || (isRtl ? 'عام' : 'General'),
+                semester: isRtl ? 'الفصل الأول' : 'Term 1',
+                durationMinutes: bp.durationMinutes || 45,
+                studentLevel: isRtl ? 'متوسط' : 'Intermediate',
+                language: lang,
+                lessonType: isRtl ? 'درس تفاعلي' : 'Interactive Lesson',
+                requestedSlides: 8,
+                interactivityLevel: 'medium',
+                teachingStyle: isRtl ? 'التعلّم النشط' : 'Active Learning',
+                status: 'ready',
+                designConfig: {
+                  templateId: 'royal_navy',
+                  primaryColor: '#0B1F3A',
+                  accentColor: '#C6A253',
+                  backgroundColor: '#F8FAFC',
+                  textColor: '#0B1F3A',
+                  fontFamily: 'Cairo',
+                  fontSize: 'standard',
+                  slideDensity: 'balanced',
+                  imageStyle: 'editorial',
+                  motionLevel: 'subtle',
+                  visualTone: 'formal',
+                },
+                isShared: false,
+                revisionCount: 1,
+                createdAt: nowIso,
+                updatedAt: nowIso,
+                analysis: {
+                  suggestedTitle: bp.suggestedTitle,
+                  suggestedSubject: bp.suggestedSubject || (isRtl ? 'التربية الدينية' : 'General Studies'),
+                  suggestedStage: isRtl ? 'التعليم الأساسي' : 'General Stage',
+                  suggestedGrade: bp.suggestedGrade || (isRtl ? 'عام' : 'General'),
+                  suggestedLessonType: isRtl ? 'درس تفاعلي' : 'Interactive Lesson',
+                  isReligiousSubject: /دين|إسلام|قرآن|فقه|سيرة|عقيدة/i.test(bp.suggestedSubject || bp.suggestedTitle),
+                  sourceTypeDetected: 'text_document',
+                  summary: bp.summary,
+                  pageCountEstimate: 1,
+                  unreadablePages: [],
+                  unreadablePagesReport: '',
+                  mainIdeas: bp.objectives.map((obj, idx) => ({
+                    title: obj,
+                    details: bp.teachingSteps[idx]?.description || bp.summary,
+                    pageRef: '1',
+                  })),
+                  concepts: bp.keyConcepts.map((term) => ({
+                    term,
+                    definition: bp.summary,
+                    pageRef: '1',
+                    origin: 'ai_suggestion',
+                  })),
+                  examples: [],
+                  sourceQuestions: [],
+                  quotes: [],
+                  suggestedObjectives: bp.objectives,
+                  sourceVerificationNote: isRtl ? 'مسودة مولّدة من الإملاء الصوتي للمعلّم' : 'Draft generated from teacher voice dictation',
+                },
+                lessonPlan: {
+                  objectives: bp.objectives.map((t, i) => ({
+                    id: `obj_${i + 1}`,
+                    domain: i === 0 ? 'cognitive' : i === 1 ? 'skill' : 'affective',
+                    text: t,
+                    origin: 'ai_suggestion',
+                  })),
+                  warmUp: {
+                    hook: bp.warmupIdea,
+                    minutes: 5,
+                    teacherPrompt: bp.warmupIdea,
+                    origin: 'ai_suggestion',
+                  },
+                  priorKnowledge: {
+                    questions: bp.quickFormativeQuestions.slice(0, 2).map((q) => q.question),
+                    connectionNote: bp.summary,
+                  },
+                  contentStages: bp.teachingSteps.map((s, i) => ({
+                    id: `stage_${i + 1}`,
+                    title: s.stepTitle,
+                    summary: s.description,
+                    keyPoints: [s.description],
+                    pageRef: '1',
+                    origin: 'ai_suggestion',
+                  })),
+                  timeline: bp.teachingSteps.map((s, i) => ({
+                    id: `step_${i + 1}`,
+                    phase: s.stepTitle,
+                    minutes: s.minutes,
+                    teacherRole: s.description,
+                    studentRole: isRtl ? 'مشاركة نشطة وتطبيق تعاوني' : 'Active participation & practice',
+                    strategy: isRtl ? 'التعلّم النشط' : 'Active Learning',
+                  })),
+                  strategies: [isRtl ? 'العصف الذهني' : 'Brainstorming', isRtl ? 'التعلّم التعاوني' : 'Collaborative Learning'],
+                  activities: bp.teachingSteps.map((s, i) => ({
+                    id: `act_${i + 1}`,
+                    title: s.stepTitle,
+                    mode: i % 2 === 0 ? 'group' : 'pairs',
+                    minutes: Math.max(5, Math.min(15, s.minutes || 8)),
+                    instructions: s.description,
+                    expectedOutcome: isRtl ? 'إتقان المفهوم والتطبيق العملي' : 'Concept mastery and applied practice',
+                    origin: 'ai_suggestion',
+                  })),
+                  realLifeApplications: [bp.summary],
+                  criticalQuestions: bp.quickFormativeQuestions.map((q) => ({
+                    question: q.question,
+                    expectedInsight: q.expectedAnswer,
+                    origin: 'ai_suggestion',
+                  })),
+                  formativeAssessment: bp.quickFormativeQuestions.map((q) => q.question),
+                  summativeAssessment: [isRtl ? 'تلخيص سريع لأهم مفاهيم الدرس' : 'Brief closing recap'],
+                  homework: {
+                    optional: false,
+                    task: isRtl ? 'تطبيق عملي قصير حول فكرة الدرس' : 'Short applied reflection task',
+                    estimatedMinutes: 10,
+                  },
+                },
+                questionBank: bp.quickFormativeQuestions.map((q, i) => ({
+                  id: `vq_${i + 1}`,
+                  type: 'short_answer',
+                  bloomLevel: 'understand',
+                  difficulty: 'medium',
+                  question: q.question,
+                  answer: q.expectedAnswer,
+                  explanation: q.expectedAnswer,
+                  origin: 'ai_suggestion',
+                })),
+              };
+              if (user && !isDemoSession && isOnline && user.emailVerified) {
+                try {
+                  await createProjectInCloud(newProj);
+                } catch {
+                  // Fallback to local state if cloud save fails
+                }
+              }
+              recentlyCreatedProjectIdsRef.current.set(newProj.id, Date.now());
+              setFocusedHomeProjectId(newProj.id);
+              setProjects((prev) => {
+                const next = [newProj, ...prev];
+                if (user?.uid) saveProjectsOfflineCache(user.uid, next);
+                return next;
+              });
+              openProject(newProj, 'plan');
+            }}
+          />
+        </Suspense>
+      )}
+
+      {approvedCurriculumOpen && (
+        <Suspense fallback={null}>
+          <ApprovedCurriculumModal
+            open={approvedCurriculumOpen}
+            lang={lang}
+            isAdmin={isAdmin}
+            currentUid={user?.uid || null}
+            currentTeacherName={effectiveProfile.displayName}
+            currentSchoolName={effectiveProfile.schoolName}
+            teacherProjects={projects}
+            onClose={() => setApprovedCurriculumOpen(false)}
+            onCloneLesson={async (item) => {
+              const nowIso = new Date().toISOString();
+              const newId = `proj_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+              const ownerId = user?.uid || effectiveProfile.uid || 'demo';
+              const cloned: LessonProject = {
+                id: newId,
+                ownerId,
+                title: item.title,
+                subject: item.subject,
+                stage: item.stage || (isRtl ? 'التعليم الأساسي' : 'General Stage'),
+                grade: item.grade || (isRtl ? 'عام' : 'General'),
+                semester: item.semester || (isRtl ? 'الفصل الأول' : 'Term 1'),
+                durationMinutes: item.durationMinutes || 45,
+                studentLevel: isRtl ? 'متوسط' : 'Intermediate',
+                language: item.language || lang,
+                lessonType: isRtl ? 'درس نموذجي معتمد' : 'Approved Model Lesson',
+                requestedSlides: item.presentation?.slides?.length || 10,
+                interactivityLevel: 'high',
+                teachingStyle: isRtl ? 'التعلّم النشط' : 'Active Learning',
+                status: 'ready',
+                designConfig: {
+                  templateId: 'royal_navy',
+                  primaryColor: '#0B1F3A',
+                  accentColor: '#C6A253',
+                  backgroundColor: '#F8FAFC',
+                  textColor: '#0B1F3A',
+                  fontFamily: 'Cairo',
+                  fontSize: 'standard',
+                  slideDensity: 'balanced',
+                  imageStyle: 'editorial',
+                  motionLevel: 'subtle',
+                  visualTone: 'formal',
+                },
+                isShared: false,
+                revisionCount: 1,
+                createdAt: nowIso,
+                updatedAt: nowIso,
+                analysis: item.summary
+                  ? {
+                      suggestedTitle: item.title,
+                      suggestedSubject: item.subject,
+                      suggestedStage: item.stage || (isRtl ? 'التعليم الأساسي' : 'General Stage'),
+                      suggestedGrade: item.grade || (isRtl ? 'عام' : 'General'),
+                      suggestedLessonType: isRtl ? 'درس نموذجي معتمد' : 'Approved Model Lesson',
+                      isReligiousSubject: /دين|إسلام|قرآن|فقه|سيرة|عقيدة/i.test(item.subject || item.title),
+                      summary: item.summary,
+                      pageCountEstimate: 1,
+                      unreadablePages: [],
+                      unreadablePagesReport: '',
+                      mainIdeas: (item.lessonPlan?.objectives || []).map((o) => ({
+                        title: o.text,
+                        details: item.summary || o.text,
+                        pageRef: o.pageRef || '1',
+                      })),
+                      concepts: [],
+                      examples: [],
+                      sourceQuestions: [],
+                      quotes: [],
+                      suggestedObjectives: (item.lessonPlan?.objectives || []).map((o) => o.text),
+                      sourceVerificationNote: isRtl ? 'مستنسخ من مكتبة المناهج المعتمدة إشرافياً' : 'Cloned from the Approved Curriculum Library',
+                    }
+                  : undefined,
+                lessonPlan: item.lessonPlan,
+                presentation: item.presentation,
+                interactiveLesson: item.interactiveLesson,
+                questionBank: item.questionBank,
+              };
+              if (user && !isDemoSession && isOnline && user.emailVerified) {
+                try {
+                  await createProjectInCloud(cloned);
+                } catch {
+                  // Keep locally accessible if cloud write fails
+                }
+              }
+              recentlyCreatedProjectIdsRef.current.set(cloned.id, Date.now());
+              setFocusedHomeProjectId(cloned.id);
+              setProjects((prev) => {
+                const next = [cloned, ...prev];
+                if (user?.uid) saveProjectsOfflineCache(user.uid, next);
+                return next;
+              });
+              openProject(cloned, 'hub');
+            }}
+          />
+        </Suspense>
+      )}
+
       {summariesPdfModalOpen && (
         <Suspense fallback={null}>
           <LessonSummariesPdfModal
@@ -5675,6 +5792,7 @@ function SmartTeacherPlatform({
           <BulkQrBadgesModal
             open={bulkQrModalOpen}
             projects={selectedLibraryProjects.length > 0 ? selectedLibraryProjects : visibleProjects}
+            selectionMode={selectedLibraryProjects.length > 0 ? 'selected' : 'all'}
             lang={lang}
             teacherDisplayName={effectiveProfile.displayName}
             schoolName={effectiveProfile.schoolName}
@@ -5695,9 +5813,22 @@ function SmartTeacherPlatform({
         </Suspense>
       )}
 
+      {analyticsModalOpen && (
+        <Suspense fallback={null}>
+          <ExecutedLessonsAnalyticsModal
+            open={analyticsModalOpen}
+            projects={[...projects, ...collaboratedProjects]}
+            lang={lang}
+            onClose={() => setAnalyticsModalOpen(false)}
+            onHydrateProjects={hydrateProjectsBatch}
+            onOpenProject={(proj, tab) => openProject(proj, tab || 'hub')}
+          />
+        </Suspense>
+      )}
+
       <AdminBroadcastNotifier
-        uid={user?.uid || null}
-        isDemoSession={isDemoSession}
+        uid={emailVerifiedFlag ? user?.uid || null : null}
+        isDemoSession={isDemoSession || !emailVerifiedFlag}
         lang={lang}
         onOpenMessages={(targetTab) => {
           try {
@@ -5737,6 +5868,13 @@ function SmartTeacherPlatform({
             });
           }
         }}
+      />
+      <SiteAppearanceDrawer
+        open={appearanceDrawerOpen}
+        onClose={() => setAppearanceDrawerOpen(false)}
+        appearance={appearance}
+        onChange={setAppearance}
+        lang={lang}
       />
       <ScrollToTopButton lang={lang} />
     </div>

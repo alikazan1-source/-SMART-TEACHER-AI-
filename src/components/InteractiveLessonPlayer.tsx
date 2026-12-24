@@ -698,7 +698,7 @@ export const InteractiveLessonPlayer: React.FC<InteractiveLessonPlayerProps> = (
             srcDoc={standaloneHtml}
             allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share; fullscreen"
             allowFullScreen
-            sandbox="allow-scripts allow-same-origin allow-forms allow-popups allow-presentation"
+            sandbox="allow-scripts allow-forms allow-popups allow-presentation"
             className="w-full h-[640px] rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900"
           />
         </div>

@@ -293,6 +293,50 @@ export function registerAiStudioRoutes(app: Express, deps: AiStudioRoutesDeps): 
     }
   );
 
+  const hexColorOptional = z
+    .string()
+    .trim()
+    .regex(/^#[0-9A-Fa-f]{6}$/)
+    .optional();
+
+  const slideVisualInputSchema = z.object({
+    slide: z
+      .object({
+        id: z.string().max(120).optional(),
+        title: z.string().trim().min(1).max(260),
+        subtitle: z.string().max(260).optional(),
+        bullets: z.array(z.string().max(500)).max(12).optional(),
+        layout: z.string().max(40).optional(),
+      })
+      .passthrough(),
+    subject: clampedOptionalString(120),
+    language: z.enum(['ar', 'en']).optional().default('ar'),
+    primaryColor: hexColorOptional,
+    accentColor: hexColorOptional,
+    includeChart: z.boolean().optional().default(false),
+    customImagePrompt: clampedOptionalString(1000),
+  });
+
+  const deckVisualsInputSchema = z.object({
+    slides: z
+      .array(
+        z
+          .object({
+            id: z.string().max(120).optional(),
+            title: z.string().max(260).default(''),
+            layout: z.string().max(40).optional(),
+          })
+          .passthrough()
+      )
+      .min(1)
+      .max(30),
+    subject: clampedOptionalString(120),
+    grade: clampedOptionalString(100),
+    language: z.enum(['ar', 'en']).optional().default('ar'),
+    primaryColor: hexColorOptional,
+    accentColor: hexColorOptional,
+  });
+
   // 2c. Generate bespoke editorial SVG illustration & optional chart inspired by a single slide's Image Prompt
   app.post(
     '/api/ai/generate-slide-visual',
@@ -301,20 +345,21 @@ export function registerAiStudioRoutes(app: Express, deps: AiStudioRoutesDeps): 
     enforceTeacherDailyQuota('ai_op'),
     async (req: AuthenticatedRequest, res: Response) => {
       try {
-        const { slide, subject, language, primaryColor, accentColor, includeChart, customImagePrompt } =
-          req.body || {};
-        if (!slide || typeof slide.title !== 'string') {
-          res.status(400).json({ error: 'بيانات الشريحة غير مكتملة.' });
+        const parsed = slideVisualInputSchema.safeParse(req.body);
+        if (!parsed.success) {
+          res.status(400).json({ error: 'بيانات الشريحة غير مكتملة أو تتجاوز الحد المسموح.' });
           return;
         }
+        const { slide, subject, language, primaryColor, accentColor, includeChart, customImagePrompt } =
+          parsed.data;
         const result = await generateCustomSlideVisual({
-          slide,
-          subject: typeof subject === 'string' ? subject : 'التربية الدينية',
-          language: language === 'en' ? 'en' : 'ar',
-          primaryColor: typeof primaryColor === 'string' ? primaryColor : undefined,
-          accentColor: typeof accentColor === 'string' ? accentColor : undefined,
-          includeChart: Boolean(includeChart),
-          customImagePrompt: typeof customImagePrompt === 'string' ? customImagePrompt : undefined,
+          slide: slide as unknown as Parameters<typeof generateCustomSlideVisual>[0]['slide'],
+          subject: subject || 'التربية الدينية',
+          language,
+          primaryColor,
+          accentColor,
+          includeChart,
+          customImagePrompt,
         });
         res.json(result);
       } catch (err) {
@@ -333,18 +378,19 @@ export function registerAiStudioRoutes(app: Express, deps: AiStudioRoutesDeps): 
     enforceTeacherDailyQuota('ai_op'),
     async (req: AuthenticatedRequest, res: Response) => {
       try {
-        const { slides, subject, grade, language, primaryColor, accentColor } = req.body || {};
-        if (!Array.isArray(slides) || slides.length === 0) {
-          res.status(400).json({ error: 'لا توجد شرائح لتوليد رسومها التوضيحية.' });
+        const parsed = deckVisualsInputSchema.safeParse(req.body);
+        if (!parsed.success) {
+          res.status(400).json({ error: 'لا توجد شرائح صالحة لتوليد رسومها التوضيحية.' });
           return;
         }
+        const { slides, subject, grade, language, primaryColor, accentColor } = parsed.data;
         const result = await generateDeckSlideVisualsFromPrompts({
-          slides: slides.slice(0, 30),
-          subject: typeof subject === 'string' ? subject : 'التربية الدينية',
-          grade: typeof grade === 'string' ? grade : undefined,
-          language: language === 'en' ? 'en' : 'ar',
-          primaryColor: typeof primaryColor === 'string' ? primaryColor : undefined,
-          accentColor: typeof accentColor === 'string' ? accentColor : undefined,
+          slides: slides as unknown as Parameters<typeof generateDeckSlideVisualsFromPrompts>[0]['slides'],
+          subject: subject || 'التربية الدينية',
+          grade,
+          language,
+          primaryColor,
+          accentColor,
         });
         res.json(result);
       } catch (err) {

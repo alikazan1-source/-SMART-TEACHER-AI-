@@ -1060,6 +1060,7 @@ export const LessonPlanPdfModal: React.FC<LessonPlanPdfModalProps> = ({
               <iframe
                 title={isRtl ? 'معاينة عرض الطباعة لخطة الدرس' : 'Print-Optimized Lesson Plan Preview'}
                 srcDoc={previewHtml}
+                sandbox=""
                 className="w-full flex-1 border-0 bg-white"
                 style={{ minHeight: '720px' }}
               />

@@ -34,6 +34,7 @@ import {
   type RoleplayPersonaId,
 } from '../services/apiClient';
 import { evaluateStudentEnthusiasm } from '../services/studentEngagementAnalyzer';
+import { BidiChatText, resolveChatTextDir } from './BidiChatText';
 
 interface ClassroomEngagementAndRoleplayStudioProps {
   project: LessonProject;
@@ -1073,6 +1074,7 @@ export const ClassroomEngagementAndRoleplayStudio: React.FC<
                 </div>
 
                 <textarea
+                  dir={resolveChatTextDir(scenarioScript, isRtl)}
                   value={scenarioScript}
                   onChange={(e) => setScenarioScript(e.target.value.slice(0, 1800))}
                   rows={4}
@@ -1081,7 +1083,11 @@ export const ClassroomEngagementAndRoleplayStudio: React.FC<
                       ? 'اكتب الموقف الصفي الذي تريد التدرّب عليه أثناء هذا الدرس...'
                       : 'Describe the classroom situation you want to rehearse...'
                   }
-                  className="w-full rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 p-3 text-xs leading-relaxed text-[#0B1F3A] dark:text-slate-100 focus:outline-none focus:border-[#0B1F3A]"
+                  className={`w-full rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 p-3 text-xs leading-relaxed text-[#0B1F3A] dark:text-slate-100 focus:outline-none focus:border-[#0B1F3A] ${
+                    resolveChatTextDir(scenarioScript, isRtl) === 'rtl'
+                      ? 'text-right chat-arabic-rtl'
+                      : 'text-left'
+                  }`}
                 />
 
                 <div className="flex flex-wrap items-center gap-2">
@@ -1243,6 +1249,7 @@ export const ClassroomEngagementAndRoleplayStudio: React.FC<
                 ) : (
                   messages.map((msg) => {
                     const isTeacher = msg.role === 'teacher';
+                    const msgDir = resolveChatTextDir(msg.text, isRtl);
                     return (
                       <div
                         key={msg.id}
@@ -1259,13 +1266,16 @@ export const ClassroomEngagementAndRoleplayStudio: React.FC<
                           )}
                         </div>
                         <div
-                          className={`max-w-[88%] rounded-2xl px-4 py-3 text-xs leading-relaxed whitespace-pre-line shadow-xs ${
+                          dir={msgDir}
+                          className={`max-w-[88%] rounded-2xl px-4 py-3 text-xs shadow-xs ${
+                            msgDir === 'rtl' ? 'text-right' : 'text-left'
+                          } ${
                             isTeacher
-                              ? 'bg-[#0B1F3A] text-white'
-                              : 'bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-[#0B1F3A] dark:text-slate-100'
+                              ? 'bg-[#0B1F3A] text-white rounded-te-sm'
+                              : 'bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-[#0B1F3A] dark:text-slate-100 rounded-ts-sm'
                           }`}
                         >
-                          {msg.text}
+                          <BidiChatText text={msg.text} defaultRtl={isRtl} />
                         </div>
                       </div>
                     );
@@ -1320,6 +1330,7 @@ export const ClassroomEngagementAndRoleplayStudio: React.FC<
                   className="flex items-end gap-2"
                 >
                   <textarea
+                    dir={resolveChatTextDir(teacherInput, isRtl)}
                     value={teacherInput}
                     onChange={(e) => setTeacherInput(e.target.value.slice(0, 1000))}
                     onKeyDown={(e) => {
@@ -1339,14 +1350,18 @@ export const ClassroomEngagementAndRoleplayStudio: React.FC<
                         ? 'اكتب ردّك كمعلم أمام الصف... (Enter للإرسال)'
                         : 'Type your classroom response as the teacher... (Enter to send)'
                     }
-                    className="flex-1 rounded-xl border border-slate-200 dark:border-slate-700 bg-[#FAFBFD] dark:bg-slate-950 px-3.5 py-2.5 text-xs text-[#0B1F3A] dark:text-slate-100 focus:outline-none focus:border-[#0B1F3A] disabled:opacity-60 resize-none"
+                    className={`flex-1 rounded-xl border border-slate-200 dark:border-slate-700 bg-[#FAFBFD] dark:bg-slate-950 px-3.5 py-2.5 text-xs leading-relaxed text-[#0B1F3A] dark:text-slate-100 focus:outline-none focus:border-[#0B1F3A] disabled:opacity-60 resize-none ${
+                      resolveChatTextDir(teacherInput, isRtl) === 'rtl'
+                        ? 'text-right chat-arabic-rtl'
+                        : 'text-left'
+                    }`}
                   />
                   <button
                     type="submit"
                     disabled={messages.length === 0 || roleplayBusy || !teacherInput.trim()}
                     className="inline-flex items-center gap-1.5 px-4 py-3 rounded-xl bg-[var(--brand-primary)] hover:bg-[var(--brand-primary-hover)] text-white text-xs font-extrabold transition-colors disabled:opacity-50 shrink-0"
                   >
-                    <Send className="w-4 h-4 text-[var(--brand-accent)]" />
+                    <Send className={`w-4 h-4 text-[var(--brand-accent)] ${isRtl ? '-scale-x-100' : ''}`} />
                     <span>{isRtl ? 'إرسال' : 'Send'}</span>
                   </button>
                 </form>
@@ -1367,13 +1382,22 @@ export const ClassroomEngagementAndRoleplayStudio: React.FC<
                 </div>
 
                 {latestStudentCoach.coachFeedback && (
-                  <p className="text-xs text-slate-700 dark:text-slate-200 leading-relaxed">
-                    {latestStudentCoach.coachFeedback}
-                  </p>
+                  <BidiChatText
+                    text={latestStudentCoach.coachFeedback}
+                    defaultRtl={isRtl}
+                    className="text-xs text-slate-700 dark:text-slate-200"
+                  />
                 )}
 
                 {latestStudentCoach.tacticalTip && (
-                  <div className="rounded-xl bg-[#F7F9FC] dark:bg-slate-800/70 px-3.5 py-2.5 text-xs text-slate-700 dark:text-slate-200">
+                  <div
+                    dir={resolveChatTextDir(latestStudentCoach.tacticalTip, isRtl)}
+                    className={`rounded-xl bg-[#F7F9FC] dark:bg-slate-800/70 px-3.5 py-2.5 text-xs text-slate-700 dark:text-slate-200 leading-relaxed ${
+                      resolveChatTextDir(latestStudentCoach.tacticalTip, isRtl) === 'rtl'
+                        ? 'text-right chat-arabic-rtl'
+                        : 'text-left'
+                    }`}
+                  >
                     <span className="font-extrabold text-[#0B1F3A] dark:text-[#E5C87B]">
                       {isRtl ? 'تكتيك الخطوة التالية: ' : 'Next-Step Tactic: '}
                     </span>
@@ -1383,7 +1407,14 @@ export const ClassroomEngagementAndRoleplayStudio: React.FC<
 
                 {latestStudentCoach.suggestedAlternative && (
                   <div className="pt-2 border-t border-slate-100 dark:border-slate-800 flex flex-wrap items-center justify-between gap-2">
-                    <p className="text-[11px] text-slate-600 dark:text-slate-300 flex-1 min-w-[200px]">
+                    <p
+                      dir={resolveChatTextDir(latestStudentCoach.suggestedAlternative, isRtl)}
+                      className={`text-[11px] text-slate-600 dark:text-slate-300 flex-1 min-w-[200px] leading-relaxed ${
+                        resolveChatTextDir(latestStudentCoach.suggestedAlternative, isRtl) === 'rtl'
+                          ? 'text-right chat-arabic-rtl'
+                          : 'text-left'
+                      }`}
+                    >
                       <span className="font-bold text-[#0B1F3A] dark:text-white">
                         {isRtl ? 'صياغة مقترحة: ' : 'Try saying: '}
                       </span>
